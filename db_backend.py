@@ -1,12 +1,15 @@
-"""Database adapter: local SQLite or durable Supabase PostgreSQL.
+"""Database adapter for BUKB.
 
-Set DATABASE_URL only on the server. This credential is never sent to browsers.
+SQLite remains available for offline/local tests. With DATABASE_URL configured,
+Supabase PostgreSQL becomes the sole durable source of truth.
+Do not log DATABASE_URL; it contains database credentials.
 """
 from __future__ import annotations
 
 import os
 import sqlite3
 from pathlib import Path
+
 
 DATABASE_URL = os.environ.get('DATABASE_URL', '').strip()
 USE_POSTGRES = bool(DATABASE_URL)
@@ -18,11 +21,13 @@ except ImportError:
     psycopg = None
     dict_row = None
 
+# Both drivers expose DB-API compatible IntegrityError; callers can safely
+# catch this tuple without knowing which backend is currently in use.
 INTEGRITY_ERRORS = (sqlite3.IntegrityError,) if psycopg is None else (sqlite3.IntegrityError, psycopg.IntegrityError)
 
 
 class CompatRow(dict):
-    """SQLite Row-like mapping supporting row['column'] and row[0]."""
+    """SQLite Row-like result: supports row['column'] and row[0]."""
     def __getitem__(self, key):
         if isinstance(key, int):
             return tuple(self.values())[key]
@@ -53,20 +58,22 @@ class PostgresConnection:
     def __init__(self):
         if psycopg is None:
             raise RuntimeError('DATABASE_URL is set, but psycopg is not installed')
-        # Disable prepared statements for Supabase's transaction pooler.
-        self._conn = psycopg.connect(DATABASE_URL, row_factory=dict_row,
-                                     prepare_threshold=None, connect_timeout=10)
-        # The non-public schema excludes the app's private tables from
-        # Supabase's exposed public Data API. SET LOCAL works with PgBouncer.
+        # Prepared statements can fail behind Supabase's transaction pooler.
+        self._conn = psycopg.connect(DATABASE_URL, row_factory=dict_row, prepare_threshold=None,
+                                     connect_timeout=10)
+        # A private schema prevents Supabase public Data API roles from reading
+        # user password hashes or attendance data. SET LOCAL works with PgBouncer.
         self._conn.execute("SET LOCAL search_path TO bukb")
 
     def execute(self, query: str, params=()):
+        # App SQL uses SQLite-style ? positional parameters. All user supplied
+        # values remain bound parameters, never interpolated into SQL.
         q = query.replace('?', '%s')
         q = q.replace('ORDER BY u.name COLLATE NOCASE', 'ORDER BY LOWER(u.name)')
         return PostgresCursor(self._conn.execute(q, params))
 
     def executescript(self, script: str):
-        # The schema contains no procedural blocks with embedded semicolons.
+        # DDL used here is simple and contains no procedural SQL blocks.
         for statement in script.split(';'):
             if statement.strip():
                 self._conn.execute(statement)
