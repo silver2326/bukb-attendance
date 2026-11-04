@@ -1,7 +1,7 @@
 """BUKB: QR + proximity attendance, with per-student accounts.
 
 Run: uvicorn app:app --host 0.0.0.0 --port 8000
-Production: serve over HTTPS; mount a persistent DATA_DIR.
+Production: serve over HTTPS; set DATABASE_URL to Supabase PostgreSQL.
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import sqlite3
+from db_backend import connect, USE_POSTGRES, POSTGRES_SCHEMA, INTEGRITY_ERRORS
 import time
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, time as dtime
@@ -36,6 +37,9 @@ if (ROOT / '.env').exists():
             continue
         k, v = line.split('=', 1)
         os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+if os.getenv('REQUIRE_DATABASE_URL', 'false').lower() == 'true' and not os.getenv('DATABASE_URL'):
+    raise RuntimeError('DATABASE_URL must be configured to protect attendance records')
 
 DATA = Path(os.getenv('DATA_DIR', str(ROOT / 'data'))).resolve()
 DATA.mkdir(parents=True, exist_ok=True)
@@ -102,11 +106,7 @@ def fee_info(current: datetime) -> dict:
 
 
 def db_connect():
-    conn = sqlite3.connect(str(DB_PATH), timeout=10)
-    conn.row_factory = sqlite3.Row
-    conn.execute('PRAGMA foreign_keys=ON')
-    conn.execute('PRAGMA busy_timeout=5000')
-    return conn
+    return connect(DB_PATH)
 
 
 @contextmanager
@@ -139,7 +139,10 @@ def verify_password(password: str, stored: str) -> bool:
 
 def init_db():
     with db() as con:
-        con.executescript('''
+        if USE_POSTGRES:
+            con.executescript(POSTGRES_SCHEMA)
+        else:
+            con.executescript('''
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -181,56 +184,66 @@ def init_db():
             );
             CREATE INDEX IF NOT EXISTS idx_attendance_date ON attendance(attendance_date);
         ''')
-        # Existing installations may contain a legacy permanent browser binding.
-        # Remove that restriction; only the same-day browser check below remains.
-        con.execute('DROP INDEX IF EXISTS one_registered_device_per_student')
-        user_cols = {r['name'] for r in con.execute('PRAGMA table_info(users)')}
-        if 'registered_device_hash' in user_cols:
-            con.execute('UPDATE users SET registered_device_hash=NULL WHERE registered_device_hash IS NOT NULL')
-        cols = {r['name'] for r in con.execute('PRAGMA table_info(attendance)')}
-        if 'fee_dollars' not in cols:
-            con.execute('ALTER TABLE attendance ADD COLUMN fee_dollars INTEGER NOT NULL DEFAULT 0')
-        if 'device_hash' not in cols:
-            con.execute('ALTER TABLE attendance ADD COLUMN device_hash TEXT')
-        con.execute('''CREATE UNIQUE INDEX IF NOT EXISTS one_device_per_day
-                       ON attendance(attendance_date,device_hash) WHERE device_hash IS NOT NULL''')
+        if not USE_POSTGRES:
+            migrate_legacy_sqlite(con)
         existing = con.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0]
         if not existing:
-            username = os.getenv('ADMIN_USERNAME', 'coach')
+            username = os.getenv('ADMIN_USERNAME', 'coach').strip().lower()
             configured_password = os.getenv('ADMIN_PASSWORD')
+            if USE_POSTGRES and not configured_password:
+                raise RuntimeError('ADMIN_PASSWORD must be configured before first deployment')
             password = configured_password or secrets.token_urlsafe(15)
             con.execute('INSERT INTO users (username,name,role,password_hash,created_at) VALUES (?,?,?,?,?)',
                         (username, '농구부 관리자', 'admin', hash_password(password), iso_now()))
             if configured_password:
-                # On hosted services, never write the configured password to logs or disk.
-                print(f'COURTCHECK ADMIN CREATED: username={username} (password supplied via environment)')
+                print(f'BUKB ADMIN CREATED: username={username} (password supplied via environment)')
             else:
-                # Local-only fallback: save generated credentials to a protected file.
                 secret_file = DATA / 'INITIAL_ADMIN_LOGIN.txt'
                 secret_file.write_text(f'Website admin credentials\nusername: {username}\npassword: {password}\n', encoding='utf-8')
                 try:
                     secret_file.chmod(0o600)
                 except OSError:
                     pass
-                print(f'\nCOURTCHECK ADMIN LOGIN: username={username}, password={password}')
-                print(f'Credentials were also saved to {secret_file}\n')
+                print(f'\nBUKB ADMIN LOGIN: username={username}, password={password}\n')
 
+def migrate_legacy_sqlite(con):
+    # Existing installations may contain a legacy permanent browser binding.
+    # Remove that restriction; only the same-day browser check below remains.
+    con.execute('DROP INDEX IF EXISTS one_registered_device_per_student')
+    user_cols = {r['name'] for r in con.execute('PRAGMA table_info(users)')}
+    if 'registered_device_hash' in user_cols:
+        con.execute('UPDATE users SET registered_device_hash=NULL WHERE registered_device_hash IS NOT NULL')
+    cols = {r['name'] for r in con.execute('PRAGMA table_info(attendance)')}
+    if 'fee_dollars' not in cols:
+        con.execute('ALTER TABLE attendance ADD COLUMN fee_dollars INTEGER NOT NULL DEFAULT 0')
+    if 'device_hash' not in cols:
+        con.execute('ALTER TABLE attendance ADD COLUMN device_hash TEXT')
+    con.execute('''CREATE UNIQUE INDEX IF NOT EXISTS one_device_per_day
+                   ON attendance(attendance_date,device_hash) WHERE device_hash IS NOT NULL''')
 
 init_db()
 
-# Secret persists across server restarts. Protect the data directory.
-SECRET_PATH = DATA / 'qr_secret.key'
-if not SECRET_PATH.exists():
+# The QR signing key lives in PostgreSQL, so fixed daily codes remain valid
+# through Render sleep/wake cycles. Local dev keeps its original secret file.
+if USE_POSTGRES:
+    with db() as con:
+        con.execute("INSERT INTO app_settings (key, value) VALUES ('qr_signing_key', ?) "
+                    "ON CONFLICT (key) DO NOTHING", (secrets.token_hex(32),))
+        qr_key = con.execute("SELECT value FROM app_settings WHERE key='qr_signing_key'").fetchone()['value']
+    SIGN_KEY = bytes.fromhex(qr_key)
+else:
+    SECRET_PATH = DATA / 'qr_secret.key'
+    if not SECRET_PATH.exists():
+        try:
+            with SECRET_PATH.open('x', encoding='ascii') as f:
+                f.write(secrets.token_hex(32))
+        except FileExistsError:
+            pass
     try:
-        with SECRET_PATH.open('x', encoding='ascii') as f:
-            f.write(secrets.token_hex(32))
-    except FileExistsError:
+        SECRET_PATH.chmod(0o600)
+    except OSError:
         pass
-try:
-    SECRET_PATH.chmod(0o600)
-except OSError:
-    pass
-SIGN_KEY = bytes.fromhex(SECRET_PATH.read_text(encoding='ascii').strip())
+    SIGN_KEY = bytes.fromhex(SECRET_PATH.read_text(encoding='ascii').strip())
 
 
 def require_login(req: Request, role: str | None = None):
@@ -401,7 +414,7 @@ def login(payload: LoginPayload, req: Request):
     LOGIN_FAILS[ip] = recent
     if len(recent) >= 8:
         raise HTTPException(429, '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.')
-    username = payload.username.strip()
+    username = payload.username.strip().lower()
     new_device_cookie = None
     with db() as con:
         user = con.execute('SELECT * FROM users WHERE username=? AND active=1', (username,)).fetchone()
@@ -497,7 +510,7 @@ def checkin(payload: CheckinPayload, req: Request):
                            VALUES (?,?,?,?,?,?,?,?)''',
                         (current.date().isoformat(), user['id'], current.isoformat(timespec='seconds'),
                          'qr', round(dist, 2), payload.accuracy, fee, device_digest))
-        except sqlite3.IntegrityError:
+        except INTEGRITY_ERRORS:
             # Unique indexes protect against concurrent submissions as well.
             raise HTTPException(409, '오늘 이미 출석했거나 이 브라우저에서 다른 학생이 출석했습니다.')
     return {'ok': True, 'duplicate': False, 'distance_m': round(dist, 1),
@@ -614,7 +627,7 @@ def add_student(con, username: str, name: str, password: str | None = None):
     try:
         con.execute('INSERT INTO users (username,name,role,password_hash,created_at) VALUES (?,?,?,?,?)',
                     (username, name, 'student', hash_password(password), iso_now()))
-    except sqlite3.IntegrityError:
+    except INTEGRITY_ERRORS:
         raise HTTPException(409, f'이미 사용 중인 아이디입니다: {username}')
     return {'username': username, 'name': name, 'password': password}
 
