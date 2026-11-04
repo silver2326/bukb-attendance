@@ -2,12 +2,16 @@
 import importlib.util
 import json
 import os
+import sys
 from datetime import datetime
 
 from fastapi.testclient import TestClient
 
 
 def test_attendance_fees_and_daily_browser_limit(tmp_path):
+    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+    os.environ.pop('DATABASE_URL', None)
+    os.environ.pop('REQUIRE_DATABASE_URL', None)
     os.environ['DATA_DIR'] = str(tmp_path)
     os.environ['ADMIN_USERNAME'] = 'coach'
     os.environ['ADMIN_PASSWORD'] = 'StrongCoachTestPassword!'
