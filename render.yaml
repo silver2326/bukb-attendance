@@ -1,19 +1,17 @@
-# Deploy using Render Blueprints, after reviewing pricing and approving charges.
-# The paid service and persistent disk are needed to retain student accounts and attendance.
+# BUKB free web app + external Supabase Free PostgreSQL.
+# IMPORTANT: No persistent disk; secrets are set only in the Render Dashboard.
 services:
   - type: web
     name: bukb-attendance
     runtime: docker
-    plan: 0.5c-512mb
+    plan: free
     region: virginia
     healthCheckPath: /
-    disk:
-      name: courtcheck-sqlite
-      mountPath: /app/data
-      sizeGB: 1
     envVars:
-      - key: DATA_DIR
-        value: /app/data
+      - key: REQUIRE_DATABASE_URL
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
       - key: COOKIE_SECURE
         value: "true"
       - key: TIME_ZONE
