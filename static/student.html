@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#D71927"><title>내 출석 | BUKB</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar"><div class="wrap row between topbar-inner">
+    <a class="brand" href="/student" aria-label="BUKB 내 출석"><span class="brandmark" aria-hidden="true">🏀</span><span class="brandword">BUKB<small>KOREAN BASKETBALL</small></span></a>
+    <div class="toplinks"><span class="user-badge" id="headerName"></span><button id="logout" class="logout-btn">나가기</button></div>
+  </div></header>
+  <main class="wrap"><div class="studentmain">
+    <section class="page-heading"><span class="eyebrow">PLAYER / DASHBOARD</span><h1 id="greeting">안녕하세요!</h1><p class="sub" id="dateLabel">오늘의 출석 기록을 확인하세요.</p></section>
+    <section class="panel today-panel"><div class="panelhead"><div><span class="section-index">01 / TODAY</span><h2>오늘의 출석</h2></div><span class="pill gray" id="statusPill">확인 중</span></div><div id="todayBox" class="today-content center"><div class="statusicon">⌛</div><h2>출석 정보를 확인하고 있어요</h2></div><div class="checkin-tip"><span class="tip-icon">⌁</span><p>체육관에 있는 QR 코드를 스캔해 주세요. 서버 시간과 위치를 확인해 자동으로 출석 처리됩니다.</p></div></section>
+    <section class="panel sectiongap"><div class="panelhead"><div><span class="section-index">02 / RECORD</span><h2>최근 출석 기록</h2></div><span class="small muted">최근 30회</span></div><div id="history" class="stack"><p class="muted">불러오는 중...</p></div></section>
+    <section class="panel sectiongap"><div class="panelhead"><div><span class="section-index">03 / ACCOUNT</span><h2>비밀번호 변경</h2></div></div><div class="fieldrow"><div class="input"><label for="oldPassword">현재 비밀번호</label><input type="password" id="oldPassword" autocomplete="current-password"></div><div class="input"><label for="newPassword">새 비밀번호 (8자 이상)</label><input type="password" id="newPassword" autocomplete="new-password"></div></div><button class="btn ghost full" id="changePassword">비밀번호 변경 →</button><div id="passwordMsg" class="hidden" role="status"></div></section>
+    <p class="bottom-note">BUKB · ONE TEAM. ONE COURT.</p>
+  </div></main><script src="/static/app.js"></script>
+</body>
+</html>
