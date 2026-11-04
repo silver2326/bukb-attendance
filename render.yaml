@@ -1,0 +1,38 @@
+# Deploy using Render Blueprints, after reviewing pricing and approving charges.
+# The paid service and persistent disk are needed to retain student accounts and attendance.
+services:
+  - type: web
+    name: bukb-attendance
+    runtime: docker
+    plan: 0.5c-512mb
+    region: virginia
+    healthCheckPath: /
+    disk:
+      name: courtcheck-sqlite
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: DATA_DIR
+        value: /app/data
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: TIME_ZONE
+        value: America/New_York
+      - key: CHECKIN_START
+        value: "18:00"
+      - key: ON_TIME_THROUGH
+        value: "18:03"
+      - key: LATE_FEE_INTERVAL_MINUTES
+        value: "3"
+      - key: LATE_FEE_DOLLARS
+        value: "10"
+      - key: MAX_DISTANCE_METERS
+        value: "10"
+      - key: MAX_GPS_ACCURACY_METERS
+        value: "50"
+      - key: STATION_MAX_AGE_SECONDS
+        value: "20"
+      - key: ADMIN_USERNAME
+        value: coach
+      - key: ADMIN_PASSWORD
+        sync: false
