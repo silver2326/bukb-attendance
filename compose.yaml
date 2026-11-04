@@ -1,0 +1,17 @@
+services:
+  courtcheck:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - TIME_ZONE=America/New_York
+      - CHECKIN_START=18:00
+      - ON_TIME_THROUGH=18:03
+      - LATE_FEE_INTERVAL_MINUTES=3
+      - LATE_FEE_DOLLARS=10
+      - MAX_DISTANCE_METERS=10
+      - MAX_GPS_ACCURACY_METERS=50
+      - STATION_MAX_AGE_SECONDS=20
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
