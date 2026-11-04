@@ -1,0 +1,749 @@
+"""BUKB: QR + proximity attendance, with per-student accounts.
+
+Run: uvicorn app:app --host 0.0.0.0 --port 8000
+Production: serve over HTTPS; mount a persistent DATA_DIR.
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import hmac
+import io
+import math
+import os
+import re
+import secrets
+import sqlite3
+import time
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta, time as dtime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import qrcode
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+ROOT = Path(__file__).resolve().parent
+STATIC = ROOT / 'static'
+
+# Read local .env without third-party dependencies; real environment overrides it.
+if (ROOT / '.env').exists():
+    for line in (ROOT / '.env').read_text(encoding='utf-8').splitlines():
+        line = line.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        k, v = line.split('=', 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+DATA = Path(os.getenv('DATA_DIR', str(ROOT / 'data'))).resolve()
+DATA.mkdir(parents=True, exist_ok=True)
+DB_PATH = DATA / 'courtcheck.sqlite3'
+TIME_ZONE_NAME = os.getenv('TIME_ZONE', 'America/New_York')
+TZ = ZoneInfo(TIME_ZONE_NAME)
+START = os.getenv('CHECKIN_START', '18:00')
+GRACE_END = os.getenv('ON_TIME_THROUGH', '18:03')
+FEE_INTERVAL_MINUTES = int(os.getenv('LATE_FEE_INTERVAL_MINUTES', '3'))
+FEE_PER_INTERVAL = int(os.getenv('LATE_FEE_DOLLARS', '10'))
+END = '24:00'  # Attendance stays open until the calendar day ends. QR never rotates.
+DIST_LIMIT = float(os.getenv('MAX_DISTANCE_METERS', '10'))
+GPS_LIMIT = float(os.getenv('MAX_GPS_ACCURACY_METERS', '50'))
+STATION_MAX_AGE = int(os.getenv('STATION_MAX_AGE_SECONDS', '20'))
+COOKIE_NAME = 'courtcheck_session'
+DEVICE_COOKIE = 'courtcheck_device'
+SESSION_DAYS = 14
+DEVICE_COOKIE_DAYS = 365
+
+assert re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', START)
+assert re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', GRACE_END)
+assert START < GRACE_END
+assert FEE_INTERVAL_MINUTES > 0 and FEE_PER_INTERVAL >= 0
+
+app = FastAPI(title='BUKB Attendance', docs_url=None, redoc_url=None)
+
+
+def now() -> datetime:
+    return datetime.now(TZ)
+
+
+def iso_now() -> str:
+    return now().isoformat(timespec='seconds')
+
+
+def window_bounds(today: date) -> tuple[datetime, datetime]:
+    h1, m1 = map(int, START.split(':'))
+    return (datetime.combine(today, dtime(h1, m1), TZ),
+            datetime.combine(today + timedelta(days=1), dtime(0, 0), TZ))
+
+
+def window_open(current: datetime | None = None) -> bool:
+    current = current or now()
+    start, end = window_bounds(current.date())
+    return start <= current < end
+
+
+def late_fee(current: datetime) -> int:
+    """No fee through 18:03:00; then $10 per started 3-min late interval.
+
+    Example: 18:04 => $10, 18:07 => $20, 18:10 => $30.
+    """
+    h, m = map(int, GRACE_END.split(':'))
+    grace = datetime.combine(current.date(), dtime(h, m), TZ)
+    if current <= grace:
+        return 0
+    chunks = math.ceil((current - grace).total_seconds() / (60 * FEE_INTERVAL_MINUTES))
+    return max(1, chunks) * FEE_PER_INTERVAL
+
+
+def fee_info(current: datetime) -> dict:
+    fee = late_fee(current)
+    return {'fee_dollars': fee, 'is_late': fee > 0}
+
+
+def db_connect():
+    conn = sqlite3.connect(str(DB_PATH), timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute('PRAGMA foreign_keys=ON')
+    conn.execute('PRAGMA busy_timeout=5000')
+    return conn
+
+
+@contextmanager
+def db():
+    con = db_connect()
+    try:
+        yield con
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, 250_000)
+    return 'pbkdf2$250000$' + salt.hex() + '$' + digest.hex()
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        _, rounds, salt, expected = stored.split('$')
+        actual = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), int(rounds))
+        return hmac.compare_digest(actual, bytes.fromhex(expected))
+    except (TypeError, ValueError):
+        return False
+
+
+def init_db():
+    with db() as con:
+        con.executescript('''
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                name TEXT NOT NULL,
+                role TEXT NOT NULL CHECK (role IN ('admin','student')),
+                password_hash TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                token_hash TEXT NOT NULL UNIQUE,
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                expires_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS stations (
+                attendance_date TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                lat REAL,
+                lon REAL,
+                gps_accuracy_m REAL,
+                updated_at REAL,
+                started_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS attendance (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                attendance_date TEXT NOT NULL,
+                student_id INTEGER NOT NULL REFERENCES users(id),
+                checked_at TEXT NOT NULL,
+                method TEXT NOT NULL CHECK (method IN ('qr','manual')),
+                distance_m REAL,
+                accuracy_m REAL,
+                note TEXT NOT NULL DEFAULT '',
+                fee_dollars INTEGER NOT NULL DEFAULT 0,
+                device_hash TEXT,
+                UNIQUE(attendance_date, student_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_attendance_date ON attendance(attendance_date);
+        ''')
+        # Existing installations may contain a legacy permanent browser binding.
+        # Remove that restriction; only the same-day browser check below remains.
+        con.execute('DROP INDEX IF EXISTS one_registered_device_per_student')
+        user_cols = {r['name'] for r in con.execute('PRAGMA table_info(users)')}
+        if 'registered_device_hash' in user_cols:
+            con.execute('UPDATE users SET registered_device_hash=NULL WHERE registered_device_hash IS NOT NULL')
+        cols = {r['name'] for r in con.execute('PRAGMA table_info(attendance)')}
+        if 'fee_dollars' not in cols:
+            con.execute('ALTER TABLE attendance ADD COLUMN fee_dollars INTEGER NOT NULL DEFAULT 0')
+        if 'device_hash' not in cols:
+            con.execute('ALTER TABLE attendance ADD COLUMN device_hash TEXT')
+        con.execute('''CREATE UNIQUE INDEX IF NOT EXISTS one_device_per_day
+                       ON attendance(attendance_date,device_hash) WHERE device_hash IS NOT NULL''')
+        existing = con.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0]
+        if not existing:
+            username = os.getenv('ADMIN_USERNAME', 'coach')
+            configured_password = os.getenv('ADMIN_PASSWORD')
+            password = configured_password or secrets.token_urlsafe(15)
+            con.execute('INSERT INTO users (username,name,role,password_hash,created_at) VALUES (?,?,?,?,?)',
+                        (username, '농구부 관리자', 'admin', hash_password(password), iso_now()))
+            if configured_password:
+                # On hosted services, never write the configured password to logs or disk.
+                print(f'COURTCHECK ADMIN CREATED: username={username} (password supplied via environment)')
+            else:
+                # Local-only fallback: save generated credentials to a protected file.
+                secret_file = DATA / 'INITIAL_ADMIN_LOGIN.txt'
+                secret_file.write_text(f'Website admin credentials\nusername: {username}\npassword: {password}\n', encoding='utf-8')
+                try:
+                    secret_file.chmod(0o600)
+                except OSError:
+                    pass
+                print(f'\nCOURTCHECK ADMIN LOGIN: username={username}, password={password}')
+                print(f'Credentials were also saved to {secret_file}\n')
+
+
+init_db()
+
+# Secret persists across server restarts. Protect the data directory.
+SECRET_PATH = DATA / 'qr_secret.key'
+if not SECRET_PATH.exists():
+    try:
+        with SECRET_PATH.open('x', encoding='ascii') as f:
+            f.write(secrets.token_hex(32))
+    except FileExistsError:
+        pass
+try:
+    SECRET_PATH.chmod(0o600)
+except OSError:
+    pass
+SIGN_KEY = bytes.fromhex(SECRET_PATH.read_text(encoding='ascii').strip())
+
+
+def require_login(req: Request, role: str | None = None):
+    token = req.cookies.get(COOKIE_NAME)
+    if not token:
+        raise HTTPException(401, '로그인이 필요합니다.')
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    with db() as con:
+        row = con.execute('''SELECT u.id, u.username, u.name, u.role, u.active,
+                            s.id AS sid, s.expires_at
+                            FROM sessions s JOIN users u ON s.user_id=u.id
+                            WHERE s.token_hash=?''', (digest,)).fetchone()
+    if not row or not row['active'] or row['expires_at'] <= iso_now():
+        raise HTTPException(401, '로그인 세션이 만료되었습니다.')
+    if role and row['role'] != role:
+        raise HTTPException(403, '접근 권한이 없습니다.')
+    return row
+
+
+def identify_device(req: Request) -> tuple[str, str | None]:
+    raw = req.cookies.get(DEVICE_COOKIE, '')
+    if not re.fullmatch(r'[A-Za-z0-9_-]{32,100}', raw):
+        raw = secrets.token_urlsafe(40)
+        return hashlib.sha256(raw.encode()).hexdigest(), raw
+    return hashlib.sha256(raw.encode()).hexdigest(), None
+
+
+def browser_device_hash(req: Request) -> str:
+    # Anonymous browser token for daily check-in limit, not account binding.
+    raw = req.cookies.get(DEVICE_COOKIE, '')
+    if not re.fullmatch(r'[A-Za-z0-9_-]{32,100}', raw):
+        raise HTTPException(403, '브라우저 확인 정보가 없습니다. 다시 로그인해 주세요.')
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def date_str(value: str | None) -> str:
+    if value is None:
+        return now().date().isoformat()
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        raise HTTPException(400, '날짜 형식은 YYYY-MM-DD여야 합니다.')
+
+
+def coords_valid(lat: float, lon: float, accuracy: float):
+    if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(accuracy)):
+        raise HTTPException(400, '위치 정보가 올바르지 않습니다.')
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180 and 0 <= accuracy <= 10000):
+        raise HTTPException(400, '위치 정보가 올바르지 않습니다.')
+    if accuracy > GPS_LIMIT:
+        raise HTTPException(422, f'GPS 오차가 ±{accuracy:.0f}m로 너무 큽니다. 정확한 위치를 다시 확인해 주세요. (허용 오차 ±{GPS_LIMIT:g}m)')
+
+
+def haversine(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r1, r2 = math.radians(lat1), math.radians(lat2)
+    dlat = math.radians(lat2 - lat1)
+    dlon = math.radians(lon2 - lon1)
+    a = math.sin(dlat/2)**2 + math.cos(r1)*math.cos(r2)*math.sin(dlon/2)**2
+    return 6371000 * 2 * math.atan2(math.sqrt(a), math.sqrt(1-a))
+
+
+def sign_qr(attendance_date: str, station_id: str) -> str:
+    """One fixed QR code per day, invalidated by stopping/restarting the station."""
+    payload = f'{attendance_date}.{station_id}'
+    sig = hmac.new(SIGN_KEY, payload.encode(), hashlib.sha256).hexdigest()[:32]
+    return f'{payload}.{sig}'
+
+
+def verify_qr(token: str, current: datetime, station_id: str):
+    if len(token) > 230 or len(token.split('.')) != 3:
+        raise HTTPException(400, 'QR 코드가 올바르지 않습니다.')
+    expected = sign_qr(current.date().isoformat(), station_id)
+    if not hmac.compare_digest(expected, token):
+        raise HTTPException(400, '오늘의 출석 QR이 아닙니다. 현재 QR을 다시 스캔해 주세요.')
+
+
+def station_for_today(con):
+    return con.execute('SELECT * FROM stations WHERE attendance_date=?', (now().date().isoformat(),)).fetchone()
+
+
+def station_live(row, current: datetime) -> bool:
+    return bool(row and row['active'] and row['updated_at'] is not None
+                and 0 <= current.timestamp() - row['updated_at'] <= STATION_MAX_AGE)
+
+
+def browser_root(req: Request) -> str:
+    # Reverse proxies must preserve Host and forward HTTPS correctly.
+    return str(req.base_url).rstrip('/')
+
+
+class LoginPayload(BaseModel):
+    username: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class GeoPayload(BaseModel):
+    lat: float
+    lon: float
+    accuracy: float
+
+
+class CheckinPayload(GeoPayload):
+    token: str = Field(min_length=1, max_length=250)
+
+
+class StudentPayload(BaseModel):
+    username: str = Field(min_length=2, max_length=40)
+    name: str = Field(min_length=1, max_length=100)
+    password: str | None = Field(default=None, max_length=100)
+
+
+class ImportPayload(BaseModel):
+    csv_text: str = Field(min_length=1, max_length=40000)
+
+
+class ManualPayload(BaseModel):
+    student_id: int
+    attendance_date: str | None = None
+    note: str = Field(min_length=2, max_length=250)
+
+
+LOGIN_FAILS: dict[str, list[float]] = {}
+
+
+@app.get('/')
+def homepage():
+    return FileResponse(STATIC / 'index.html')
+
+
+@app.get('/admin')
+def admin_page():
+    return FileResponse(STATIC / 'admin.html')
+
+
+@app.get('/student')
+def student_page():
+    return FileResponse(STATIC / 'student.html')
+
+
+@app.get('/scan')
+def scan_page():
+    return FileResponse(STATIC / 'scan.html')
+
+
+@app.get('/static/{filename}')
+def static_file(filename: str):
+    if filename not in {'style.css', 'app.js'}:
+        raise HTTPException(404, '파일을 찾을 수 없습니다.')
+    return FileResponse(STATIC / filename)
+
+
+@app.get('/api/public/config')
+def config():
+    current = now()
+    a, b = window_bounds(current.date())
+    return dict(now=current.isoformat(timespec='seconds'), time_zone=TIME_ZONE_NAME,
+                start=START, grace_end=GRACE_END, end=END, open=window_open(current),
+                opens_at=a.isoformat(), closes_at=b.isoformat(),
+                interval_minutes=FEE_INTERVAL_MINUTES, fee_per_interval=FEE_PER_INTERVAL,
+                current_fee=late_fee(current), distance_limit_m=DIST_LIMIT,
+                max_accuracy_m=GPS_LIMIT)
+
+
+@app.post('/api/login')
+def login(payload: LoginPayload, req: Request):
+    ip = req.client.host if req.client else 'unknown'
+    recent = [t for t in LOGIN_FAILS.get(ip, []) if time.monotonic()-t < 600]
+    LOGIN_FAILS[ip] = recent
+    if len(recent) >= 8:
+        raise HTTPException(429, '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.')
+    username = payload.username.strip()
+    new_device_cookie = None
+    with db() as con:
+        user = con.execute('SELECT * FROM users WHERE username=? AND active=1', (username,)).fetchone()
+        if not user or not verify_password(payload.password, user['password_hash']):
+            LOGIN_FAILS[ip].append(time.monotonic())
+            raise HTTPException(401, '아이디 또는 비밀번호가 올바르지 않습니다.')
+        # A student may sign in from any browser. Anonymous browser ID is used
+        # only to prevent multiple different student check-ins on one calendar day.
+        if user['role'] == 'student':
+            _, new_device_cookie = identify_device(req)
+        LOGIN_FAILS.pop(ip, None)
+        raw = secrets.token_urlsafe(36)
+        sid = secrets.token_hex(16)
+        expiry = (now()+timedelta(days=SESSION_DAYS)).isoformat(timespec='seconds')
+        con.execute('INSERT INTO sessions (id, token_hash, user_id, expires_at) VALUES (?,?,?,?)',
+                    (sid, hashlib.sha256(raw.encode()).hexdigest(), user['id'], expiry))
+    resp = JSONResponse(dict(ok=True, user=dict(id=user['id'], name=user['name'], username=user['username'], role=user['role'])))
+    secure = os.getenv('COOKIE_SECURE', '').lower() == 'true' or req.url.scheme == 'https'
+    resp.set_cookie(COOKIE_NAME, raw, httponly=True, secure=secure, samesite='lax',
+                    max_age=SESSION_DAYS*86400, path='/')
+    if new_device_cookie:
+        resp.set_cookie(DEVICE_COOKIE, new_device_cookie, httponly=True, secure=secure,
+                        samesite='lax', max_age=DEVICE_COOKIE_DAYS*86400, path='/')
+    return resp
+
+@app.post('/api/logout')
+def logout(req: Request):
+    token = req.cookies.get(COOKIE_NAME)
+    if token:
+        with db() as con:
+            con.execute('DELETE FROM sessions WHERE token_hash=?', (hashlib.sha256(token.encode()).hexdigest(),))
+    resp = JSONResponse({'ok': True})
+    resp.delete_cookie(COOKIE_NAME, path='/')
+    # Keep the browser token to reject a different student's check-in on the same day.
+    return resp
+
+
+@app.get('/api/me')
+def me(req: Request):
+    user = require_login(req)
+    return dict(id=user['id'], name=user['name'], username=user['username'], role=user['role'])
+
+
+@app.get('/api/student/status')
+def student_status(req: Request):
+    user = require_login(req, 'student')
+    with db() as con:
+        row = con.execute('SELECT * FROM attendance WHERE student_id=? AND attendance_date=?',
+                          (user['id'], now().date().isoformat())).fetchone()
+    return dict(checkin=dict(row) if row else None, **config())
+
+
+@app.get('/api/student/history')
+def student_history(req: Request):
+    user = require_login(req, 'student')
+    with db() as con:
+        rows = con.execute('''SELECT attendance_date, checked_at, method, distance_m, fee_dollars
+                              FROM attendance WHERE student_id=? ORDER BY attendance_date DESC LIMIT 30''',
+                           (user['id'],)).fetchall()
+    return [dict(x) for x in rows]
+
+
+@app.post('/api/checkin')
+def checkin(payload: CheckinPayload, req: Request):
+    user = require_login(req, 'student')
+    current = now()  # Fees use SERVER time, never time supplied by the browser.
+    if not window_open(current):
+        raise HTTPException(403, f'출석은 {START}부터 가능합니다.')
+    device_digest = browser_device_hash(req)
+    coords_valid(payload.lat, payload.lon, payload.accuracy)
+    with db() as con:
+        existing = con.execute('SELECT * FROM attendance WHERE student_id=? AND attendance_date=?',
+                               (user['id'], current.date().isoformat())).fetchone()
+        if existing:
+            return {'ok': True, 'duplicate': True, 'checked_at': existing['checked_at'],
+                    'fee_dollars': existing['fee_dollars']}
+        other = con.execute('''SELECT student_id FROM attendance
+                               WHERE attendance_date=? AND device_hash=?''',
+                            (current.date().isoformat(), device_digest)).fetchone()
+        if other:
+            raise HTTPException(409, '이 브라우저에서는 오늘 이미 다른 계정으로 출석했습니다. 본인 기기로 출석해 주세요.')
+        station = station_for_today(con)
+        if not station or not station_live(station, current):
+            raise HTTPException(409, '관리자의 QR 표시 기기 위치가 최신이 아닙니다. 관리자에게 알려주세요.')
+        verify_qr(payload.token, current, station['session_id'])
+        dist = haversine(station['lat'], station['lon'], payload.lat, payload.lon)
+        if dist > DIST_LIMIT:
+            raise HTTPException(403, f'QR 표시 기기에서 약 {dist:.1f}m 떨어진 것으로 확인되었습니다. {DIST_LIMIT:g}m 이내에서 다시 시도하세요.')
+        fee = late_fee(current)
+        try:
+            con.execute('''INSERT INTO attendance
+                           (attendance_date,student_id,checked_at,method,distance_m,accuracy_m,fee_dollars,device_hash)
+                           VALUES (?,?,?,?,?,?,?,?)''',
+                        (current.date().isoformat(), user['id'], current.isoformat(timespec='seconds'),
+                         'qr', round(dist, 2), payload.accuracy, fee, device_digest))
+        except sqlite3.IntegrityError:
+            # Unique indexes protect against concurrent submissions as well.
+            raise HTTPException(409, '오늘 이미 출석했거나 이 브라우저에서 다른 학생이 출석했습니다.')
+    return {'ok': True, 'duplicate': False, 'distance_m': round(dist, 1),
+            'checked_at': current.isoformat(timespec='seconds'), 'fee_dollars': fee}
+
+
+@app.get('/api/admin/overview')
+def admin_overview(req: Request, date: str | None = None):
+    user = require_login(req, 'admin')
+    d = date_str(date)
+    current = now()
+    with db() as con:
+        roster = con.execute('''SELECT u.id, u.name, u.username, a.checked_at, a.method,
+                                  a.distance_m, a.note, a.fee_dollars
+                                  FROM users u LEFT JOIN attendance a
+                                  ON a.student_id=u.id AND a.attendance_date=?
+                                  WHERE u.role='student' AND u.active=1 ORDER BY u.name COLLATE NOCASE''', (d,)).fetchall()
+        station = station_for_today(con)
+    station_owner = bool(station and station['session_id'] == user['sid'])
+    live = station_live(station, current)
+    students = [dict(r) for r in roster]
+    return dict(date=d, today=current.date().isoformat(), now=current.isoformat(timespec='seconds'),
+                open=window_open(current), start=START, grace_end=GRACE_END, end=END,
+                interval_minutes=FEE_INTERVAL_MINUTES, fee_per_interval=FEE_PER_INTERVAL,
+                station_active=bool(station and station['active']), station_owner=station_owner,
+                station_live=live, station_accuracy_m=station['gps_accuracy_m'] if station and live else None,
+                station_age_s=round(current.timestamp()-station['updated_at']) if station and station['updated_at'] else None,
+                qr_available=window_open(current) and station_owner and live,
+                students=students,
+                total=len(students), present=sum(1 for r in students if r['checked_at']),
+                total_fees=sum(r['fee_dollars'] or 0 for r in students))
+
+
+@app.post('/api/admin/start')
+def start_station(payload: GeoPayload, req: Request):
+    user = require_login(req, 'admin')
+    coords_valid(payload.lat, payload.lon, payload.accuracy)
+    current = now()
+    _, closing = window_bounds(current.date())
+    if current >= closing:
+        raise HTTPException(403, '오늘 출석 가능 시간이 종료되었습니다.')
+    with db() as con:
+        # One QR display device per day. Starting from another admin session replaces it.
+        con.execute('''INSERT INTO stations
+                       (attendance_date,session_id,active,lat,lon,gps_accuracy_m,updated_at,started_at)
+                       VALUES (?,?,?,?,?,?,?,?)
+                       ON CONFLICT(attendance_date) DO UPDATE SET
+                       session_id=excluded.session_id, active=1,
+                       lat=excluded.lat, lon=excluded.lon, gps_accuracy_m=excluded.gps_accuracy_m,
+                       updated_at=excluded.updated_at, started_at=excluded.started_at''',
+                    (current.date().isoformat(), user['sid'], 1, payload.lat, payload.lon,
+                     payload.accuracy, current.timestamp(), current.isoformat(timespec='seconds')))
+    return {'ok': True, 'message': 'QR 표시 기기 등록 완료! 오늘 QR은 변경되지 않습니다.'}
+
+
+@app.post('/api/admin/location')
+def location_ping(payload: GeoPayload, req: Request):
+    user = require_login(req, 'admin')
+    coords_valid(payload.lat, payload.lon, payload.accuracy)
+    current = now()
+    with db() as con:
+        row = station_for_today(con)
+        if not row or not row['active'] or row['session_id'] != user['sid']:
+            raise HTTPException(409, '이 기기는 활성 QR 표시 기기가 아닙니다. 먼저 시작해 주세요.')
+        con.execute('''UPDATE stations SET lat=?,lon=?,gps_accuracy_m=?,updated_at=?
+                       WHERE attendance_date=?''',
+                    (payload.lat, payload.lon, payload.accuracy, current.timestamp(), current.date().isoformat()))
+    return {'ok': True}
+
+
+@app.post('/api/admin/stop')
+def stop_station(req: Request):
+    user = require_login(req, 'admin')
+    with db() as con:
+        con.execute('UPDATE stations SET active=0 WHERE attendance_date=? AND session_id=?',
+                    (now().date().isoformat(), user['sid']))
+    return {'ok': True}
+
+
+@app.get('/api/admin/qr.png')
+def qr_image(req: Request):
+    user = require_login(req, 'admin')
+    current = now()
+    if not window_open(current):
+        raise HTTPException(403, '지금은 출석 시간이 아닙니다.')
+    with db() as con:
+        station = station_for_today(con)
+    if not station or not station_live(station, current) or station['session_id'] != user['sid']:
+        raise HTTPException(409, 'QR 표시 기기 위치가 갱신되지 않았습니다.')
+    token = sign_qr(current.date().isoformat(), station['session_id'])
+    qr_url = browser_root(req) + '/scan?code=' + token
+    img = qrcode.make(qr_url, box_size=10, border=3)
+    buffer = io.BytesIO()
+    img.save(buffer, format='PNG')
+    buffer.seek(0)
+    return StreamingResponse(buffer, media_type='image/png', headers={'Cache-Control': 'no-store, no-cache, must-revalidate'})
+
+
+def username_ok(value: str):
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{2,40}', value):
+        raise HTTPException(400, '아이디는 영문, 숫자, _, -, .만 사용할 수 있습니다 (2~40자).')
+
+
+def add_student(con, username: str, name: str, password: str | None = None):
+    username = username.strip().lower()
+    name = name.strip()
+    username_ok(username)
+    if not name:
+        raise HTTPException(400, '이름을 입력해 주세요.')
+    if password is None or not password.strip():
+        password = secrets.token_urlsafe(9)
+    if len(password) < 8:
+        raise HTTPException(400, '비밀번호는 8자 이상이어야 합니다.')
+    try:
+        con.execute('INSERT INTO users (username,name,role,password_hash,created_at) VALUES (?,?,?,?,?)',
+                    (username, name, 'student', hash_password(password), iso_now()))
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, f'이미 사용 중인 아이디입니다: {username}')
+    return {'username': username, 'name': name, 'password': password}
+
+
+@app.post('/api/admin/students')
+def create_student(payload: StudentPayload, req: Request):
+    require_login(req, 'admin')
+    with db() as con:
+        info = add_student(con, payload.username, payload.name, payload.password)
+    return info
+
+
+@app.post('/api/admin/students/import')
+def import_students(payload: ImportPayload, req: Request):
+    require_login(req, 'admin')
+    text = payload.csv_text.lstrip('\ufeff').strip()
+    reader = csv.reader(io.StringIO(text))
+    lines = list(reader)
+    if not lines:
+        raise HTTPException(400, '명단이 비어 있습니다.')
+    if [h.strip().lower() for h in lines[0][:2]] == ['name', 'username']:
+        lines = lines[1:]
+    if len(lines) > 200:
+        raise HTTPException(400, '한 번에 최대 200명까지 등록할 수 있습니다.')
+    clean = []
+    for i, fields in enumerate(lines, start=1):
+        if not fields or all(not f.strip() for f in fields):
+            continue
+        if len(fields) < 2:
+            raise HTTPException(400, f'{i}행에는 이름,아이디가 필요합니다.')
+        name, username = fields[0].strip(), fields[1].strip().lower()
+        username_ok(username)
+        if not name:
+            raise HTTPException(400, f'{i}행의 이름이 비어 있습니다.')
+        clean.append((name, username))
+    if len({x[1] for x in clean}) != len(clean):
+        raise HTTPException(400, '명단에 중복 아이디가 있습니다.')
+    result = []
+    with db() as con:
+        # Atomic: if an ID already exists, no partial import is committed.
+        for name, username in clean:
+            result.append(add_student(con, username, name))
+    return {'created': result}
+
+
+@app.post('/api/admin/students/{student_id}/reset')
+def reset_student(student_id: int, req: Request):
+    require_login(req, 'admin')
+    pwd = secrets.token_urlsafe(10)
+    with db() as con:
+        updated = con.execute("UPDATE users SET password_hash=? WHERE id=? AND role='student' AND active=1",
+                              (hash_password(pwd), student_id)).rowcount
+        if not updated:
+            raise HTTPException(404, '해당 학생을 찾을 수 없습니다.')
+        row = con.execute('SELECT name,username FROM users WHERE id=?', (student_id,)).fetchone()
+        con.execute('DELETE FROM sessions WHERE user_id=?', (student_id,))
+    return {'name': row['name'], 'username': row['username'], 'password': pwd}
+
+
+
+@app.delete('/api/admin/students/{student_id}')
+def deactivate_student(student_id: int, req: Request):
+    require_login(req, 'admin')
+    with db() as con:
+        updated = con.execute("UPDATE users SET active=0 WHERE id=? AND role='student' AND active=1", (student_id,)).rowcount
+        if not updated:
+            raise HTTPException(404, '해당 학생을 찾을 수 없습니다.')
+        con.execute('DELETE FROM sessions WHERE user_id=?', (student_id,))
+    return {'ok': True}
+
+
+@app.post('/api/admin/attendance/manual')
+def manual_attendance(payload: ManualPayload, req: Request):
+    require_login(req, 'admin')
+    day = date_str(payload.attendance_date)
+    if day > now().date().isoformat():
+        raise HTTPException(400, '미래 날짜에는 출석을 입력할 수 없습니다.')
+    with db() as con:
+        student = con.execute("SELECT id FROM users WHERE id=? AND active=1 AND role='student'",
+                              (payload.student_id,)).fetchone()
+        if not student:
+            raise HTTPException(404, '학생을 찾을 수 없습니다.')
+        existing = con.execute('SELECT id FROM attendance WHERE attendance_date=? AND student_id=?',
+                               (day, payload.student_id)).fetchone()
+        if existing:
+            raise HTTPException(409, '이미 출석 기록이 있습니다.')
+        con.execute('''INSERT INTO attendance (attendance_date, student_id, checked_at, method, note)
+                       VALUES (?,?,?,?,?)''', (day, payload.student_id, iso_now(), 'manual', payload.note.strip()))
+    return {'ok': True}
+
+
+@app.get('/api/admin/export.csv')
+def export_csv(req: Request, date: str | None = None):
+    require_login(req, 'admin')
+    day = date_str(date)
+    with db() as con:
+        rows = con.execute('''SELECT u.name,u.username,a.checked_at,a.method,a.distance_m,a.note
+                              ,a.fee_dollars FROM users u LEFT JOIN attendance a ON a.student_id=u.id AND a.attendance_date=?
+                              WHERE u.role='student' AND u.active=1 ORDER BY u.name COLLATE NOCASE''', (day,)).fetchall()
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(['Name', 'Username', 'Date', 'Status', 'Checked at', 'Late Fee (USD)', 'Method', 'Distance (m)', 'Note'])
+    for r in rows:
+        writer.writerow([r['name'], r['username'], day, 'Present' if r['checked_at'] else 'Absent',
+                         r['checked_at'] or '', r['fee_dollars'] or 0, r['method'] or '', r['distance_m'] if r['distance_m'] is not None else '', r['note'] or ''])
+    content = '\ufeff' + buffer.getvalue()  # UTF-8 BOM keeps Korean names intact in Excel.
+    return Response(content=content, media_type='text/csv; charset=utf-8',
+                    headers={'Content-Disposition': f'attachment; filename="courtcheck-{day}.csv"',
+                             'Cache-Control': 'no-store'})
+
+
+@app.exception_handler(HTTPException)
+async def http_error(_: Request, exc: HTTPException):
+    return JSONResponse({'detail': exc.detail}, status_code=exc.status_code)
+
+
+class PasswordChangePayload(BaseModel):
+    old_password: str = Field(min_length=1, max_length=200)
+    new_password: str = Field(min_length=8, max_length=200)
+
+
+@app.post('/api/me/password')
+def change_password(payload: PasswordChangePayload, req: Request):
+    user = require_login(req)
+    with db() as con:
+        row = con.execute('SELECT password_hash FROM users WHERE id=?', (user['id'],)).fetchone()
+        if not row or not verify_password(payload.old_password, row['password_hash']):
+            raise HTTPException(403, '현재 비밀번호가 틀렸습니다.')
+        con.execute('UPDATE users SET password_hash=? WHERE id=?',
+                    (hash_password(payload.new_password), user['id']))
+        con.execute('DELETE FROM sessions WHERE user_id=? AND id!=?', (user['id'], user['sid']))
+    return {'ok': True}
