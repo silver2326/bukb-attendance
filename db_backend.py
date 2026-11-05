@@ -176,8 +176,12 @@ CREATE TABLE IF NOT EXISTS exemptions (
     kind TEXT NOT NULL CHECK (kind IN ('absence','late')),
     reason TEXT NOT NULL DEFAULT '',
     requested_at TEXT NOT NULL,
+    waived INTEGER NOT NULL DEFAULT 1,
+    source TEXT NOT NULL DEFAULT 'student',
     PRIMARY KEY (practice_date, student_id)
 );
+ALTER TABLE exemptions ADD COLUMN IF NOT EXISTS waived INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE exemptions ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'student';
 CREATE INDEX IF NOT EXISTS idx_exemptions_student ON exemptions(student_id,practice_date);
 '''
 
