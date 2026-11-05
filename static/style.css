@@ -233,3 +233,12 @@ td strong {font-size:12px}tr:last-child td {border-bottom:0}
 .notice-card .meta {font-size:11px;color:#777;margin-top:6px}
 .notice-card .row {gap:9px;flex-wrap:wrap}
 @media(max-width:550px){.quick-links {grid-template-columns:1fr 1fr}.quick-links a {padding:13px 7px;font-size:11px}.practice-item {align-items:flex-start;flex-direction:column}.practice-actions {justify-content:flex-start}.notice-dialog {padding:19px}}
+
+/* Official BUKB branding */
+.brand-logo {display:block;width:168px;height:62px;object-fit:contain;object-position:left center;flex:none}
+.hero-logo {display:flex;align-items:center;justify-content:center;overflow:hidden;background:#171717!important;border-radius:18px;padding:12px!important;min-height:160px}
+.hero-logo img {display:block;width:min(100%,480px);height:auto;max-height:260px;object-fit:contain}
+@media (max-width:640px) {
+  .brand-logo {width:128px;height:51px}
+  .hero-logo {min-height:130px;padding:10px!important}
+}
