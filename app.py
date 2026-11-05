@@ -227,6 +227,8 @@ def init_db():
                 kind TEXT NOT NULL CHECK (kind IN ('absence','late')),
                 reason TEXT NOT NULL DEFAULT '',
                 requested_at TEXT NOT NULL,
+                waived INTEGER NOT NULL DEFAULT 1,
+                source TEXT NOT NULL DEFAULT 'student',
                 PRIMARY KEY (practice_date, student_id)
             );
             CREATE INDEX IF NOT EXISTS idx_exemptions_student ON exemptions(student_id,practice_date);
@@ -270,6 +272,11 @@ def migrate_legacy_sqlite(con):
                                 ('admin_excused', 'INTEGER NOT NULL DEFAULT 0')]:
         if column not in cols:
             con.execute(f'ALTER TABLE attendance ADD COLUMN {column} {definition}')
+    notice_cols = {r['name'] for r in con.execute('PRAGMA table_info(exemptions)')}
+    if 'waived' not in notice_cols:
+        con.execute('ALTER TABLE exemptions ADD COLUMN waived INTEGER NOT NULL DEFAULT 1')
+    if 'source' not in notice_cols:
+        con.execute("ALTER TABLE exemptions ADD COLUMN source TEXT NOT NULL DEFAULT 'student'")
     con.execute('''CREATE UNIQUE INDEX IF NOT EXISTS one_device_per_day
                    ON attendance(attendance_date,device_hash) WHERE device_hash IS NOT NULL''')
 
@@ -449,6 +456,11 @@ class ExemptionPayload(BaseModel):
     reason: str = Field(default='', max_length=250)
 
 
+class AdminNoticePayload(ExemptionPayload):
+    student_id: int
+    waived: bool
+
+
 def is_practice_day(con, day: str) -> bool:
     return bool(con.execute('SELECT 1 FROM practices WHERE practice_date=?', (day,)).fetchone())
 
@@ -463,7 +475,7 @@ def exemption_open(practice_day: str, current: datetime | None = None) -> bool:
 
 
 def exemption_record(con, student_id: int, day: str):
-    return con.execute('SELECT kind,reason,requested_at FROM exemptions WHERE practice_date=? AND student_id=?',
+    return con.execute('SELECT kind,reason,requested_at,source FROM exemptions WHERE practice_date=? AND student_id=? AND waived=1',
                        (day, student_id)).fetchone()
 
 
@@ -589,6 +601,7 @@ def student_practices(req: Request):
         rows = con.execute('''SELECT p.practice_date, p.location,
                                     e.kind AS exemption_kind, e.reason AS exemption_reason,
                                     e.requested_at AS exemption_requested_at,
+                                    e.waived AS exemption_waived, e.source AS exemption_source,
                                     a.checked_at, a.fee_dollars
                               FROM practices p
                               LEFT JOIN exemptions e ON e.practice_date=p.practice_date AND e.student_id=?
@@ -604,7 +617,7 @@ def student_practices(req: Request):
 def student_exemptions(req: Request):
     user = require_login(req, 'student')
     with db() as con:
-        rows = con.execute('''SELECT e.practice_date,e.kind,e.reason,e.requested_at,p.location,
+        rows = con.execute('''SELECT e.practice_date,e.kind,e.reason,e.requested_at,e.waived,e.source,p.location,
                                     a.checked_at, a.fee_dollars
                               FROM exemptions e JOIN practices p ON e.practice_date=p.practice_date
                               LEFT JOIN attendance a ON a.attendance_date=e.practice_date AND a.student_id=e.student_id
@@ -628,6 +641,9 @@ def submit_exemption(payload: ExemptionPayload, req: Request):
                                (day, user['id'])).fetchone()
         if existing:
             raise HTTPException(409, '이미 출석한 날짜에는 면제 신청을 변경할 수 없습니다.')
+        existing_notice = con.execute('SELECT source FROM exemptions WHERE practice_date=? AND student_id=?', (day, user['id'])).fetchone()
+        if existing_notice and existing_notice['source']=='admin':
+            raise HTTPException(409, '관리자가 대신 등록한 연락 내역입니다. 변경은 관리자에게 요청해 주세요.')
         con.execute('''INSERT INTO exemptions (practice_date,student_id,kind,reason,requested_at)
                        VALUES (?,?,?,?,?) ON CONFLICT (practice_date,student_id)
                        DO UPDATE SET kind=excluded.kind,reason=excluded.reason,requested_at=excluded.requested_at''',
@@ -643,7 +659,7 @@ def cancel_exemption(practice_date: str, req: Request):
     if not exemption_open(day):
         raise HTTPException(403, '면제 신청은 연습일 2주 전부터 당일 오후 12:00까지만 변경·취소할 수 있습니다.')
     with db() as con:
-        removed = con.execute('DELETE FROM exemptions WHERE practice_date=? AND student_id=?',
+        removed = con.execute("DELETE FROM exemptions WHERE practice_date=? AND student_id=? AND source='student'",
                               (day, user['id'])).rowcount
         if not removed:
             raise HTTPException(404, '취소할 면제 신청이 없습니다.')
@@ -713,7 +729,8 @@ def admin_overview(req: Request, date: str | None = None):
                                   a.distance_m, a.note, a.fee_dollars,
                                   a.fee_paid, a.fee_paid_at, a.admin_excused,
                                   e.kind AS exemption_kind, e.reason AS exemption_reason,
-                                  e.requested_at AS exemption_requested_at
+                                  e.requested_at AS exemption_requested_at,
+                                  e.waived AS exemption_waived, e.source AS exemption_source
                                   FROM users u LEFT JOIN attendance a
                                   ON a.student_id=u.id AND a.attendance_date=?
                                   LEFT JOIN exemptions e ON e.student_id=u.id AND e.practice_date=?
@@ -734,8 +751,8 @@ def admin_overview(req: Request, date: str | None = None):
                 qr_available=today_practice and window_open(current) and station_owner and live,
                 students=students,
                 total=len(students), present=sum(1 for r in students if r['checked_at']),
-                excused=sum(1 for r in students if r['exemption_kind'] or r['admin_excused']),
-                unexcused_absent=sum(1 for r in students if not r['checked_at'] and r['exemption_kind'] != 'absence') if selected_practice else 0,
+                excused=sum(1 for r in students if (r['exemption_kind'] and r['exemption_waived']) or r['admin_excused']),
+                unexcused_absent=sum(1 for r in students if not r['checked_at'] and not (r['exemption_kind']=='absence' and r['exemption_waived'])) if selected_practice else 0,
                 total_fees=sum(r['fee_dollars'] or 0 for r in students),
                 fees_paid=sum((r['fee_dollars'] or 0) for r in students if r['fee_paid']),
                 fees_unpaid=sum((r['fee_dollars'] or 0) for r in students if not r['fee_paid']))
@@ -783,13 +800,47 @@ def remove_practice(practice_date: str, req: Request):
 def admin_exemptions(req: Request):
     require_login(req, 'admin')
     with db() as con:
-        rows = con.execute('''SELECT e.practice_date,e.kind,e.reason,e.requested_at,
+        rows = con.execute('''SELECT e.practice_date,e.kind,e.reason,e.requested_at,e.waived,e.source,e.student_id,
                                     u.name,u.username,p.location,a.checked_at,a.fee_dollars
                               FROM exemptions e JOIN users u ON u.id=e.student_id
                               JOIN practices p ON p.practice_date=e.practice_date
                               LEFT JOIN attendance a ON a.attendance_date=e.practice_date AND a.student_id=e.student_id
                               WHERE u.active=1 ORDER BY e.practice_date DESC,e.requested_at DESC LIMIT 500''').fetchall()
     return [dict(r) for r in rows]
+
+
+@app.post('/api/admin/exemptions/manual')
+def admin_record_notice(payload: AdminNoticePayload, req: Request):
+    admin = require_login(req, 'admin')
+    day = date_str(payload.practice_date)
+    with db() as con:
+        if not is_practice_day(con, day):
+            raise HTTPException(404, '등록된 연습 일정만 선택할 수 있습니다.')
+        student = con.execute("SELECT id FROM users WHERE id=? AND role='student' AND active=1",
+                              (payload.student_id,)).fetchone()
+        if not student:
+            raise HTTPException(404, '학생을 찾을 수 없습니다.')
+        existing = con.execute('SELECT kind,reason,waived,source FROM exemptions WHERE practice_date=? AND student_id=?',
+                               (day, payload.student_id)).fetchone()
+        attendance = con.execute('SELECT * FROM attendance WHERE attendance_date=? AND student_id=?',
+                                 (day, payload.student_id)).fetchone()
+        if payload.waived and attendance and attendance['fee_paid'] and attendance['fee_dollars'] > 0:
+            raise HTTPException(409, '이미 수납된 지각비가 있습니다. 먼저 수납 체크를 해제해 주세요.')
+        if existing and existing['source']=='student' and not payload.waived:
+            raise HTTPException(409, '학생이 기한 내 직접 신청한 면제는 기한 후 연락으로 덮어쓸 수 없습니다.')
+        con.execute('''INSERT INTO exemptions(practice_date,student_id,kind,reason,requested_at,waived,source)
+                       VALUES (?,?,?,?,?,?,?)
+                       ON CONFLICT(practice_date,student_id)
+                       DO UPDATE SET kind=excluded.kind,reason=excluded.reason,requested_at=excluded.requested_at,
+                                     waived=excluded.waived,source=excluded.source''',
+                    (day,payload.student_id,payload.kind,payload.reason.strip(),iso_now(),int(payload.waived),'admin'))
+        if payload.waived and attendance and attendance['fee_dollars']:
+            con.execute('UPDATE attendance SET fee_dollars=0 WHERE id=?', (attendance['id'],))
+        add_attendance_audit(con,admin['id'],day,payload.student_id,
+                             dict(existing) if existing else {},
+                             {'kind':payload.kind,'waived':payload.waived,'source':'admin'},
+                             '관리자 사전 연락 등록 / '+('면제' if payload.waived else '기한 후 연락'))
+    return {'ok':True,'waived':payload.waived,'kind':payload.kind,'practice_date':day}
 
 
 @app.post('/api/admin/start')
@@ -1004,7 +1055,7 @@ def edit_attendance(student_id: int, payload: AttendanceEditPayload, req: Reques
         before = dict(row) if row else {}
         if row and row['fee_paid'] and (fee != row['fee_dollars'] or payload.status in ('absent', 'excused')):
             raise HTTPException(409, '수납 완료된 지각비가 있습니다. 수납 체크를 해제한 뒤 출석을 수정하세요.')
-        excused = con.execute('SELECT kind FROM exemptions WHERE student_id=? AND practice_date=?',
+        excused = con.execute('SELECT kind FROM exemptions WHERE waived=1 AND student_id=? AND practice_date=?',
                               (student_id, day)).fetchone()
         if fee and excused:
             raise HTTPException(409, '정오 이전 면제 신청이 있으므로 지각비를 청구할 수 없습니다.')
@@ -1147,7 +1198,7 @@ def export_csv(req: Request, date: str | None = None):
     with db() as con:
         rows = con.execute('''SELECT u.name,u.username,a.checked_at,a.method,a.distance_m,a.note,
                               a.fee_dollars,a.fee_paid,a.admin_excused,e.kind AS exemption_kind,e.reason AS exemption_reason,
-                              e.requested_at AS exemption_requested_at
+                              e.requested_at AS exemption_requested_at,e.waived AS exemption_waived,e.source AS exemption_source
                               FROM users u LEFT JOIN attendance a ON a.student_id=u.id AND a.attendance_date=?
                               LEFT JOIN exemptions e ON e.student_id=u.id AND e.practice_date=?
                               WHERE u.role='student' AND u.active=1 ORDER BY u.name COLLATE NOCASE''', (day,day)).fetchall()
@@ -1155,11 +1206,13 @@ def export_csv(req: Request, date: str | None = None):
     writer = csv.writer(buffer)
     writer.writerow(['Name', 'Username', 'Date', 'Status', 'Checked at', 'Late Fee (USD)', 'Fine Received', 'Method', 'Distance (m)', 'Note', 'Exemption Type', 'Notified At', 'Exemption Reason'])
     for r in rows:
-        if r['exemption_kind'] or r['admin_excused']:
+        if (r['exemption_kind'] and r['exemption_waived']) or r['admin_excused']:
             status = ('Present (excused)' if r['checked_at'] else
                       ('Excused absence' if r['exemption_kind']=='absence' else 'Absent (late fee waived; no check-in)'))
         else:
             status = 'Present' if r['checked_at'] else 'Absent'
+            if r['exemption_kind'] and r['exemption_waived']==0:
+                status += ' (late notice, not excused)'
         writer.writerow([r['name'], r['username'], day, status,
                          r['checked_at'] or '', r['fee_dollars'] or 0, 'Yes' if r['fee_paid'] else 'No', r['method'] or '',
                          r['distance_m'] if r['distance_m'] is not None else '', r['note'] or '',
