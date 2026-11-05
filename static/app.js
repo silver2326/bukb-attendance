@@ -161,7 +161,7 @@ async function initAdmin(){
  }
  function paintRoster(d){
   rosterData=d.students;$('present').textContent=d.present;$('total').textContent=d.total;$('absent').textContent=d.unexcused_absent;$('fees').textContent=d.total_fees;
-  $('roster').innerHTML=d.students.map(p=>`<tr><td><strong>${html(p.name)}</strong><div class="small muted">${html(p.username)}</div></td><td><span class="pill ${!p.checked_at?'gray':p.fee_dollars?'orange':''}">${!p.checked_at?(p.exemption_kind==='absence'?'결석 면제':p.exemption_kind==='late'?'미출석 · 지각 면제':'미출석'):p.exemption_kind?'면제 출석':p.fee_dollars?'지각':'출석'}</span></td><td class="nobr">${p.checked_at?html(at(p.checked_at)):'—'}</td><td class="nobr"><strong class="money ${p.fee_dollars?'':'zero'}">${p.checked_at?fmtMoney(p.fee_dollars):'—'}</strong></td><td><div class="actions"><button class="btn ghost sm" data-op="password" data-id="${p.id}">비번 재설정</button><button class="btn danger sm" data-op="deactivate" data-id="${p.id}">삭제</button></div></td></tr>`).join('')||'<tr><td colspan="5">아직 등록된 학생이 없습니다.</td></tr>';
+  $('roster').innerHTML=d.students.map(p=>`<tr><td><strong>${html(p.name)}</strong><div class="small muted">${html(p.username)}</div></td><td><span class="pill ${!p.checked_at?'gray':p.fee_dollars?'orange':''}">${!p.checked_at?(p.exemption_kind==='absence'?'결석 면제':p.exemption_kind==='late'?'미출석 · 지각 면제':'미출석'):(p.exemption_kind||p.admin_excused)?'면제 출석':p.fee_dollars?'지각':'출석'}</span></td><td class="nobr">${p.checked_at?html(at(p.checked_at)):'—'}</td><td class="nobr"><strong class="money ${p.fee_dollars?'':'zero'}">${p.checked_at?fmtMoney(p.fee_dollars):'—'}</strong>${p.checked_at&&p.fee_dollars>0?`<label class="fine-paid"><input type="checkbox" data-fee-paid="${p.id}" ${p.fee_paid?'checked':''} aria-label="${html(p.name)} 지각비 수납 완료">수납 완료</label>`:''}</td><td><div class="actions"><button class="btn ghost sm" data-op="edit" data-id="${p.id}">출석 수정</button><button class="btn ghost sm" data-op="password" data-id="${p.id}">비번 재설정</button><button class="btn danger sm" data-op="deactivate" data-id="${p.id}">삭제</button></div></td></tr>`).join('')||'<tr><td colspan="5">아직 등록된 학생이 없습니다.</td></tr>';
   const options=d.students.filter(p=>!p.checked_at).map(p=>`<option value="${p.id}">${html(p.name)} (${html(p.username)})</option>`).join('');$('manualStudent').innerHTML=options||'<option value="">대상 없음</option>';
  }
  async function refresh(){
@@ -203,6 +203,8 @@ async function initAdmin(){
   if(op==='password'){
    if(!confirm(person.name+' 학생의 비밀번호를 새로 발급할까요?'))return;
    try{const result=await api(`/api/admin/students/${id}/reset`,{method:'POST'});message('rosterMsg',`${result.name} 학생의 새 로그인 정보\n아이디: ${result.username}\n임시 비밀번호: ${result.password}\n이 비밀번호는 개인적으로 전달하세요.`);}catch(e){message('rosterMsg',e.message,'error');}
+  }else if(op==='edit'){
+   openAttendanceEdit(person);
   }else if(op==='deactivate'){
    if(!confirm(person.name+' 학생의 계정을 비활성화할까요? 기록은 유지됩니다.'))return;
    try{await api(`/api/admin/students/${id}`,{method:'DELETE'});message('rosterMsg',person.name+' 학생의 계정을 비활성화했습니다.');await refresh();}catch(e){message('rosterMsg',e.message,'error');}
@@ -257,6 +259,78 @@ async function initAdmin(){
  });
  [['filterNoticesAll','all'],['filterNoticesUpcoming','upcoming'],['filterNoticesPast','past']].forEach(([id,choice])=>$(id).addEventListener('click',()=>{filterNotices=choice;renderAdminNotices();}));
  await refreshAdminNotices();
+
+ const editDialog=$('attendanceEditDialog');
+ function openAttendanceEdit(person){
+   $('attendanceEditForm').dataset.studentId=String(person.id);
+   $('attendanceEditSubtitle').textContent=person.name+' · '+day.value;
+   $('attendanceEditStatus').value=!person.checked_at?'absent':(person.exemption_kind||person.admin_excused)?'excused':person.fee_dollars?'late':'on_time';
+   $('attendanceEditFee').value=person.fee_dollars||0;
+   $('attendanceEditFee').disabled=$('attendanceEditStatus').value!=='late';
+   $('attendanceEditReason').value='';hide('attendanceEditMsg');editDialog.showModal();
+ }
+ function closeAttendanceEdit(){editDialog.close();}
+ $('closeAttendanceEdit').addEventListener('click',closeAttendanceEdit);
+ $('cancelAttendanceEdit').addEventListener('click',closeAttendanceEdit);
+ $('attendanceEditStatus').addEventListener('change',()=>{
+   const late=$('attendanceEditStatus').value==='late';$('attendanceEditFee').disabled=!late;
+   if(!late)$('attendanceEditFee').value=0;
+ });
+ $('attendanceEditForm').addEventListener('submit',async e=>{
+   e.preventDefault();const btn=$('saveAttendanceEdit');btn.disabled=true;
+   const studentId=Number(e.currentTarget.dataset.studentId);
+   try{
+    await api('/api/admin/attendance/'+studentId,{method:'PATCH',body:{attendance_date:day.value,status:$('attendanceEditStatus').value,fee_dollars:Number($('attendanceEditFee').value||0),reason:$('attendanceEditReason').value.trim()}});
+    closeAttendanceEdit();message('rosterMsg','출석 기록을 수정했습니다. 변경 이력도 저장됐습니다.');
+    await Promise.all([refresh(),refreshBudget(),refreshEditAudit()]);
+   }catch(err){message('attendanceEditMsg',err.message,'error');}finally{btn.disabled=false;}
+ });
+ $('roster').addEventListener('change',async e=>{
+   const checkbox=e.target.closest('input[data-fee-paid]');if(!checkbox)return;
+   checkbox.disabled=true;
+   try{
+    await api('/api/admin/attendance/payment',{method:'POST',body:{attendance_date:day.value,student_id:Number(checkbox.dataset.feePaid),paid:checkbox.checked}});
+    message('rosterMsg',checkbox.checked?'지각비 수납 완료: 예산 수입에 반영됐습니다.':'수납 확인 취소: 예산 수입에서 제외됐습니다.');
+    await Promise.all([refresh(),refreshBudget(),refreshEditAudit()]);
+   }catch(err){checkbox.checked=!checkbox.checked;message('rosterMsg',err.message,'error');}
+   finally{checkbox.disabled=false;}
+ });
+ const dollars=cents=>'$'+(Number(cents||0)/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+ async function refreshBudget(){
+   try{
+    const data=await api('/api/admin/budget');const t=data.summary;
+    $('budgetIncome').textContent=dollars(t.income_cents);
+    $('budgetExpense').textContent=dollars(t.expense_cents);
+    $('budgetBalance').textContent=dollars(t.balance_cents);
+    $('budgetUnpaid').textContent=dollars(t.fine_unpaid_cents);
+    $('budgetFineSummary').textContent='지각비 수납액: '+dollars(t.fine_received_cents)+' · 미수금: '+dollars(t.fine_unpaid_cents)+' · 기타 수입: '+dollars(t.other_income_cents);
+    $('budgetEntries').innerHTML=data.entries.length?data.entries.map(e=>`<div class="budget-entry"><div><strong>${html(e.category)}</strong> <span class="pill ${e.kind==='expense'?'orange':''}">${e.kind==='income'?'수입':'지출'}</span><div class="small muted">${html(e.entry_date)}${e.note?' · '+html(e.note):''}</div></div><div class="row"><strong>${e.kind==='income'?'+':'−'}${dollars(e.amount_cents)}</strong><button type="button" class="btn ghost sm" data-void-budget="${e.id}">삭제</button></div></div>`).join(''):'<p class="muted small">등록된 거래가 없습니다.</p>';
+    $('budgetFines').innerHTML=data.paid_fines.length?data.paid_fines.map(e=>`<div class="budget-entry"><div><strong>${html(e.name)} · 지각비</strong><div class="small muted">출석일 ${html(e.attendance_date)} · 수납 ${html(at(e.fee_paid_at))}</div></div><strong>+${fmtMoney(e.fee_dollars)}</strong></div>`).join(''):'<p class="muted small">수납 처리된 지각비가 없습니다.</p>';
+   }catch(err){message('budgetMsg',err.message,'error');}
+ }
+ async function refreshEditAudit(){
+   try{
+    const rows=await api('/api/admin/attendance/edits');
+    $('attendanceEdits').innerHTML=rows.length?rows.map(e=>`<div class="budget-entry"><div><strong>${html(e.name)}</strong> <span class="small muted">${html(e.attendance_date)}</span><div class="small muted">${html(e.reason)} · ${html(at(e.edited_at))}</div></div></div>`).join(''):'<p class="muted small">아직 수정 내역이 없습니다.</p>';
+   }catch(err){$('attendanceEdits').textContent=err.message;}
+ }
+ $('budgetDate').value=c.now.slice(0,10);
+ $('budgetForm').addEventListener('submit',async e=>{
+   e.preventDefault();const button=e.currentTarget.querySelector('button[type="submit"]');button.disabled=true;
+   try{
+    const value=Number($('budgetAmount').value);const cents=Math.round(value*100);
+    if(!Number.isFinite(value)||cents<1||Math.abs(cents/100-value)>0.00001)throw Error('금액은 소수점 두 자리까지 입력해 주세요.');
+    await api('/api/admin/budget/entries',{method:'POST',body:{entry_date:$('budgetDate').value,kind:$('budgetKind').value,category:$('budgetCategory').value,amount_cents:cents,note:$('budgetNote').value}});
+    $('budgetAmount').value='';$('budgetCategory').value='';$('budgetNote').value='';message('budgetMsg','거래가 예산 장부에 등록됐습니다.');await refreshBudget();
+   }catch(err){message('budgetMsg',err.message,'error');}finally{button.disabled=false;}
+ });
+ $('budgetEntries').addEventListener('click',async e=>{
+   const button=e.target.closest('button[data-void-budget]');if(!button)return;
+   if(!confirm('이 예산 거래를 삭제 처리할까요? (기록은 보존됩니다)'))return;
+   try{await api('/api/admin/budget/entries/'+button.dataset.voidBudget,{method:'DELETE'});message('budgetMsg','거래가 삭제 처리됐습니다.');await refreshBudget();}
+   catch(err){message('budgetMsg',err.message,'error');}
+ });
+ await Promise.all([refreshBudget(),refreshEditAudit()]);
  await refresh();setInterval(refresh,12000);
 }
 (async function(){try{
