@@ -215,3 +215,21 @@ td strong {font-size:12px}tr:last-child td {border-bottom:0}
  .hero h1 {font-size:clamp(45px,12vw,55px);line-height:.91}
  .hero-art {opacity:.8}
 }
+
+/* Advance notice and practice schedule (mobile first) */
+.quick-links {display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.quick-links a {display:flex;align-items:center;justify-content:center;background:#fff;border:1px solid var(--stroke);border-radius:13px;padding:16px 12px;font-size:12px;font-weight:800;box-shadow:var(--shadow);text-align:center}
+.quick-links a:hover {border-color:var(--red);color:var(--red)}
+.practice-item {display:flex;align-items:center;justify-content:space-between;gap:12px;background:#FBFAF9;border:1px solid var(--stroke);border-radius:13px;padding:14px}
+.practice-item .details {flex:1;min-width:0}.practice-item strong {font-size:14px}
+.practice-item .meta {font-size:11px;color:#767676;line-height:1.6;margin-top:5px}
+.practice-actions {display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.notice-dialog {position:fixed;margin:auto;width:min(94vw,450px);max-height:90vh;overflow-y:auto;border:1px solid var(--stroke);border-radius:20px;padding:25px;background:#fff;color:var(--ink);box-shadow:0 25px 80px #16161655}
+.notice-dialog::backdrop {background:#121218a8;backdrop-filter:blur(3px)}
+.notice-dialog .input {margin-top:18px}.notice-dialog .tools {margin-top:10px}
+.close-dialog {border:0;background:#f0efed;border-radius:50%;width:34px;height:34px;color:#555}
+.notice-card {border:1px solid var(--stroke);border-radius:13px;background:#FBFAF9;padding:14px}
+.notice-card .reason {font-size:12px;color:#666;margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.notice-card .meta {font-size:11px;color:#777;margin-top:6px}
+.notice-card .row {gap:9px;flex-wrap:wrap}
+@media(max-width:550px){.quick-links {grid-template-columns:1fr 1fr}.quick-links a {padding:13px 7px;font-size:11px}.practice-item {align-items:flex-start;flex-direction:column}.practice-actions {justify-content:flex-start}.notice-dialog {padding:19px}}
