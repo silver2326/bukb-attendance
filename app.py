@@ -6,6 +6,7 @@ Production: serve over HTTPS; set DATABASE_URL to Supabase PostgreSQL.
 from __future__ import annotations
 
 import csv
+import json
 import hashlib
 import hmac
 import io
@@ -182,9 +183,35 @@ def init_db():
                 note TEXT NOT NULL DEFAULT '',
                 fee_dollars INTEGER NOT NULL DEFAULT 0,
                 device_hash TEXT,
+                fee_paid INTEGER NOT NULL DEFAULT 0,
+                fee_paid_at TEXT,
+                admin_excused INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(attendance_date, student_id)
             );
             CREATE INDEX IF NOT EXISTS idx_attendance_date ON attendance(attendance_date);
+            CREATE TABLE IF NOT EXISTS budget_entries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                entry_date TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('income','expense')),
+                category TEXT NOT NULL,
+                amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                created_by INTEGER NOT NULL REFERENCES users(id),
+                voided_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_budget_entries_date ON budget_entries(entry_date);
+            CREATE TABLE IF NOT EXISTS attendance_edits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                attendance_date TEXT NOT NULL,
+                student_id INTEGER NOT NULL REFERENCES users(id),
+                admin_id INTEGER NOT NULL REFERENCES users(id),
+                previous_state TEXT NOT NULL,
+                new_state TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                edited_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_attendance_edits_date ON attendance_edits(attendance_date);
             CREATE TABLE IF NOT EXISTS practices (
                 practice_date TEXT PRIMARY KEY,
                 location TEXT NOT NULL DEFAULT '',
@@ -234,6 +261,11 @@ def migrate_legacy_sqlite(con):
         con.execute('ALTER TABLE attendance ADD COLUMN fee_dollars INTEGER NOT NULL DEFAULT 0')
     if 'device_hash' not in cols:
         con.execute('ALTER TABLE attendance ADD COLUMN device_hash TEXT')
+    for column, definition in [('fee_paid', 'INTEGER NOT NULL DEFAULT 0'),
+                                ('fee_paid_at', 'TEXT'),
+                                ('admin_excused', 'INTEGER NOT NULL DEFAULT 0')]:
+        if column not in cols:
+            con.execute(f'ALTER TABLE attendance ADD COLUMN {column} {definition}')
     con.execute('''CREATE UNIQUE INDEX IF NOT EXISTS one_device_per_day
                    ON attendance(attendance_date,device_hash) WHERE device_hash IS NOT NULL''')
 
@@ -381,6 +413,27 @@ class ManualPayload(BaseModel):
     note: str = Field(min_length=2, max_length=250)
 
 
+class AttendanceEditPayload(BaseModel):
+    attendance_date: str
+    status: Literal['on_time', 'late', 'excused', 'absent']
+    fee_dollars: int = Field(default=0, ge=0, le=10000)
+    reason: str = Field(min_length=2, max_length=250)
+
+
+class FinePaymentPayload(BaseModel):
+    attendance_date: str
+    student_id: int
+    paid: bool
+
+
+class BudgetEntryPayload(BaseModel):
+    entry_date: str
+    kind: Literal['income', 'expense']
+    category: str = Field(min_length=1, max_length=80)
+    amount_cents: int = Field(gt=0, le=100000000)
+    note: str = Field(default='', max_length=250)
+
+
 class PracticePayload(BaseModel):
     practice_date: str
     location: str = Field(default='', max_length=120)
@@ -429,9 +482,12 @@ def scan_page():
 
 @app.get('/static/{filename}')
 def static_file(filename: str):
-    if filename not in {'style.css', 'app.js'}:
+    if filename not in {'style.css', 'app.js', 'bukb-logo.svg', 'bukb-logo.png'}:
         raise HTTPException(404, '파일을 찾을 수 없습니다.')
-    return FileResponse(STATIC / filename)
+    path = STATIC / filename
+    if not path.is_file():
+        raise HTTPException(404, '파일을 찾을 수 없습니다.')
+    return FileResponse(path)
 
 
 @app.get('/api/public/config')
@@ -583,7 +639,7 @@ def cancel_exemption(practice_date: str, req: Request):
 def student_history(req: Request):
     user = require_login(req, 'student')
     with db() as con:
-        rows = con.execute('''SELECT attendance_date, checked_at, method, distance_m, fee_dollars
+        rows = con.execute('''SELECT attendance_date, checked_at, method, distance_m, fee_dollars, admin_excused, fee_paid
                               FROM attendance WHERE student_id=? ORDER BY attendance_date DESC LIMIT 30''',
                            (user['id'],)).fetchall()
     return [dict(x) for x in rows]
@@ -638,6 +694,7 @@ def admin_overview(req: Request, date: str | None = None):
     with db() as con:
         roster = con.execute('''SELECT u.id, u.name, u.username, a.checked_at, a.method,
                                   a.distance_m, a.note, a.fee_dollars,
+                                  a.fee_paid, a.fee_paid_at, a.admin_excused,
                                   e.kind AS exemption_kind, e.reason AS exemption_reason,
                                   e.requested_at AS exemption_requested_at
                                   FROM users u LEFT JOIN attendance a
@@ -657,9 +714,11 @@ def admin_overview(req: Request, date: str | None = None):
                 qr_available=window_open(current) and station_owner and live,
                 students=students,
                 total=len(students), present=sum(1 for r in students if r['checked_at']),
-                excused=sum(1 for r in students if r['exemption_kind']),
+                excused=sum(1 for r in students if r['exemption_kind'] or r['admin_excused']),
                 unexcused_absent=sum(1 for r in students if not r['checked_at'] and r['exemption_kind'] != 'absence'),
-                total_fees=sum(r['fee_dollars'] or 0 for r in students))
+                total_fees=sum(r['fee_dollars'] or 0 for r in students),
+                fees_paid=sum((r['fee_dollars'] or 0) for r in students if r['fee_paid']),
+                fees_unpaid=sum((r['fee_dollars'] or 0) for r in students if not r['fee_paid']))
 
 
 @app.get('/api/admin/practices')
@@ -888,28 +947,197 @@ def manual_attendance(payload: ManualPayload, req: Request):
     return {'ok': True}
 
 
+
+
+def add_attendance_audit(con, admin_id: int, day: str, student_id: int,
+                         before: dict, after: dict, reason: str):
+    con.execute('''INSERT INTO attendance_edits
+                   (attendance_date, student_id, admin_id, previous_state, new_state, reason, edited_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)''',
+                (day, student_id, admin_id, json.dumps(before, ensure_ascii=False),
+                 json.dumps(after, ensure_ascii=False), reason, iso_now()))
+
+
+@app.patch('/api/admin/attendance/{student_id}')
+def edit_attendance(student_id: int, payload: AttendanceEditPayload, req: Request):
+    admin = require_login(req, 'admin')
+    day = date_str(payload.attendance_date)
+    if day > now().date().isoformat():
+        raise HTTPException(400, '미래 출석은 수정할 수 없습니다.')
+    reason = payload.reason.strip()
+    if len(reason) < 2:
+        raise HTTPException(400, '변경 사유를 2자 이상 입력하세요.')
+    fee = payload.fee_dollars if payload.status == 'late' else 0
+    if payload.status == 'late' and fee == 0:
+        raise HTTPException(400, '지각 처리할 때는 지각비를 $1 이상 입력하세요.')
+    with db() as con:
+        student = con.execute("SELECT id FROM users WHERE id=? AND role='student' AND active=1",
+                              (student_id,)).fetchone()
+        if not student:
+            raise HTTPException(404, '학생을 찾을 수 없습니다.')
+        row = con.execute('SELECT * FROM attendance WHERE student_id=? AND attendance_date=?',
+                          (student_id, day)).fetchone()
+        before = dict(row) if row else {}
+        if row and row['fee_paid'] and (fee != row['fee_dollars'] or payload.status in ('absent', 'excused')):
+            raise HTTPException(409, '수납 완료된 지각비가 있습니다. 수납 체크를 해제한 뒤 출석을 수정하세요.')
+        excused = con.execute('SELECT kind FROM exemptions WHERE student_id=? AND practice_date=?',
+                              (student_id, day)).fetchone()
+        if fee and excused:
+            raise HTTPException(409, '정오 이전 면제 신청이 있으므로 지각비를 청구할 수 없습니다.')
+        if payload.status == 'absent':
+            if not row:
+                raise HTTPException(404, '삭제할 출석 기록이 없습니다. 이미 미출석 상태입니다.')
+            con.execute('DELETE FROM attendance WHERE id=?', (row['id'],))
+            after = {'status':'absent', 'fee_dollars':0}
+        else:
+            admin_excused = int(payload.status == 'excused')
+            if row:
+                con.execute('''UPDATE attendance SET fee_dollars=?,admin_excused=?,
+                               note=? WHERE id=?''',
+                            (fee, admin_excused, reason, row['id']))
+            else:
+                con.execute('''INSERT INTO attendance
+                               (attendance_date,student_id,checked_at,method,note,fee_dollars,admin_excused)
+                               VALUES (?,?,?,?,?,?,?)''',
+                            (day, student_id, iso_now(), 'manual', reason, fee, admin_excused))
+            after = {'status':payload.status,'fee_dollars':fee,'admin_excused':admin_excused,'note':reason}
+        add_attendance_audit(con, admin['id'], day, student_id, before, after, reason)
+    return {'ok':True, 'status':payload.status, 'fee_dollars':fee}
+
+
+@app.post('/api/admin/attendance/payment')
+def set_fine_payment(payload: FinePaymentPayload, req: Request):
+    admin = require_login(req, 'admin')
+    day = date_str(payload.attendance_date)
+    with db() as con:
+        row = con.execute('''SELECT * FROM attendance WHERE attendance_date=? AND student_id=?''',
+                          (day, payload.student_id)).fetchone()
+        if not row:
+            raise HTTPException(404, '출석 기록을 찾을 수 없습니다.')
+        if payload.paid and (row['fee_dollars'] <= 0 or row['admin_excused']):
+            raise HTTPException(409, '청구 지각비가 있는 경우에만 수납 처리할 수 있습니다.')
+        if bool(row['fee_paid']) == payload.paid:
+            return {'ok':True, 'paid':payload.paid}
+        con.execute('UPDATE attendance SET fee_paid=?,fee_paid_at=? WHERE id=?',
+                    (int(payload.paid), iso_now() if payload.paid else None, row['id']))
+        add_attendance_audit(con, admin['id'], day, payload.student_id,
+                             {'fee_paid':bool(row['fee_paid']), 'fee_dollars':row['fee_dollars']},
+                             {'fee_paid':payload.paid, 'fee_dollars':row['fee_dollars']},
+                             '지각비 수납 확인' if payload.paid else '지각비 수납 취소')
+    return {'ok':True, 'paid':payload.paid}
+
+
+@app.get('/api/admin/attendance/edits')
+def list_attendance_edits(req: Request):
+    require_login(req, 'admin')
+    with db() as con:
+        rows = con.execute('''SELECT e.attendance_date,e.edited_at,e.reason,u.name
+                              FROM attendance_edits e JOIN users u ON u.id=e.student_id
+                              ORDER BY e.id DESC LIMIT 50''').fetchall()
+    return [dict(r) for r in rows]
+
+
+def budget_totals(con):
+    fine = con.execute('''SELECT
+        COALESCE(SUM(CASE WHEN fee_paid=1 THEN fee_dollars ELSE 0 END),0) AS paid,
+        COALESCE(SUM(CASE WHEN fee_paid=0 THEN fee_dollars ELSE 0 END),0) AS unpaid
+        FROM attendance''').fetchone()
+    amounts = con.execute('''SELECT
+        COALESCE(SUM(CASE WHEN kind='income' THEN amount_cents ELSE 0 END),0) AS income,
+        COALESCE(SUM(CASE WHEN kind='expense' THEN amount_cents ELSE 0 END),0) AS expense
+        FROM budget_entries WHERE voided_at IS NULL''').fetchone()
+    income_cents = amounts['income'] + fine['paid'] * 100
+    return dict(income_cents=income_cents, expense_cents=amounts['expense'],
+                balance_cents=income_cents - amounts['expense'],
+                fine_received_cents=fine['paid']*100, fine_unpaid_cents=fine['unpaid']*100,
+                other_income_cents=amounts['income'])
+
+
+@app.get('/api/admin/budget')
+def get_budget(req: Request):
+    require_login(req, 'admin')
+    with db() as con:
+        summary = budget_totals(con)
+        entries = con.execute('''SELECT id,entry_date,kind,category,amount_cents,note,created_at
+                                 FROM budget_entries WHERE voided_at IS NULL
+                                 ORDER BY entry_date DESC,id DESC LIMIT 250''').fetchall()
+        fines = con.execute('''SELECT a.attendance_date, a.fee_dollars, a.fee_paid_at, u.name
+                               FROM attendance a JOIN users u ON a.student_id=u.id
+                               WHERE a.fee_paid=1 ORDER BY a.fee_paid_at DESC LIMIT 250''').fetchall()
+    return {'summary':summary,'entries':[dict(x) for x in entries],
+            'paid_fines':[dict(x) for x in fines]}
+
+
+@app.post('/api/admin/budget/entries')
+def create_budget_entry(payload: BudgetEntryPayload, req: Request):
+    admin = require_login(req,'admin')
+    day = date_str(payload.entry_date)
+    category = payload.category.strip()
+    if not category:
+        raise HTTPException(400, '분류를 입력하세요.')
+    with db() as con:
+        con.execute('''INSERT INTO budget_entries
+                       (entry_date,kind,category,amount_cents,note,created_at,created_by)
+                       VALUES (?,?,?,?,?,?,?)''',
+                    (day,payload.kind,category,payload.amount_cents,payload.note.strip(),iso_now(),admin['id']))
+    return {'ok':True}
+
+
+@app.delete('/api/admin/budget/entries/{entry_id}')
+def void_budget_entry(entry_id: int, req: Request):
+    require_login(req,'admin')
+    with db() as con:
+        count = con.execute('UPDATE budget_entries SET voided_at=? WHERE id=? AND voided_at IS NULL',
+                            (iso_now(),entry_id)).rowcount
+        if not count:
+            raise HTTPException(404, '해당 예산 내역이 없습니다.')
+    return {'ok':True}
+
+
+@app.get('/api/admin/budget/export.csv')
+def budget_csv(req: Request):
+    require_login(req,'admin')
+    with db() as con:
+        entries = con.execute('''SELECT entry_date,kind,category,amount_cents,note
+                                 FROM budget_entries WHERE voided_at IS NULL ORDER BY entry_date DESC''').fetchall()
+        fines = con.execute('''SELECT a.attendance_date,a.fee_dollars,u.name
+                               FROM attendance a JOIN users u ON u.id=a.student_id WHERE a.fee_paid=1''').fetchall()
+    buffer=io.StringIO()
+    writer=csv.writer(buffer)
+    writer.writerow(['Date','Type','Category','Amount (USD)','Note'])
+    for entry in entries:
+        writer.writerow([entry['entry_date'],entry['kind'],entry['category'],
+                         f"{entry['amount_cents']/100:.2f}",entry['note']])
+    for fine in fines:
+        writer.writerow([fine['attendance_date'],'income','지각비',
+                         f"{fine['fee_dollars']:.2f}",fine['name']])
+    return Response(content='\ufeff'+buffer.getvalue(),media_type='text/csv; charset=utf-8',
+                    headers={'Content-Disposition':'attachment; filename="bukb-budget.csv"',
+                             'Cache-Control':'no-store'})
+
+
 @app.get('/api/admin/export.csv')
 def export_csv(req: Request, date: str | None = None):
     require_login(req, 'admin')
     day = date_str(date)
     with db() as con:
         rows = con.execute('''SELECT u.name,u.username,a.checked_at,a.method,a.distance_m,a.note,
-                              a.fee_dollars,e.kind AS exemption_kind,e.reason AS exemption_reason,
+                              a.fee_dollars,a.fee_paid,a.admin_excused,e.kind AS exemption_kind,e.reason AS exemption_reason,
                               e.requested_at AS exemption_requested_at
                               FROM users u LEFT JOIN attendance a ON a.student_id=u.id AND a.attendance_date=?
                               LEFT JOIN exemptions e ON e.student_id=u.id AND e.practice_date=?
                               WHERE u.role='student' AND u.active=1 ORDER BY u.name COLLATE NOCASE''', (day,day)).fetchall()
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(['Name', 'Username', 'Date', 'Status', 'Checked at', 'Late Fee (USD)', 'Method', 'Distance (m)', 'Note', 'Exemption Type', 'Notified At', 'Exemption Reason'])
+    writer.writerow(['Name', 'Username', 'Date', 'Status', 'Checked at', 'Late Fee (USD)', 'Fine Received', 'Method', 'Distance (m)', 'Note', 'Exemption Type', 'Notified At', 'Exemption Reason'])
     for r in rows:
-        if r['exemption_kind']:
+        if r['exemption_kind'] or r['admin_excused']:
             status = ('Present (excused)' if r['checked_at'] else
                       ('Excused absence' if r['exemption_kind']=='absence' else 'Absent (late fee waived; no check-in)'))
         else:
             status = 'Present' if r['checked_at'] else 'Absent'
         writer.writerow([r['name'], r['username'], day, status,
-                         r['checked_at'] or '', r['fee_dollars'] or 0, r['method'] or '',
+                         r['checked_at'] or '', r['fee_dollars'] or 0, 'Yes' if r['fee_paid'] else 'No', r['method'] or '',
                          r['distance_m'] if r['distance_m'] is not None else '', r['note'] or '',
                          r['exemption_kind'] or '', r['exemption_requested_at'] or '', r['exemption_reason'] or ''])
     content = '\ufeff' + buffer.getvalue()  # UTF-8 BOM keeps Korean names intact in Excel.
