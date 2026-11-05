@@ -62,7 +62,7 @@ async function initStudent(){
     $('todayBox').innerHTML=`<div class="statusicon">${fee?'🕒':'✅'}</div><h2>${fee?'지각 출석이 기록됐어요':'출석 완료!'}</h2><p class="sub">출석 시간: <strong>${html(at(status.checkin.checked_at))}</strong></p><div class="balance ${fee?'orange':''}"><span>${hasNotice?'면제 적용 · 지각비':'지각비'}</span><strong>${fmtMoney(fee)}</strong></div>`;
    }else{
     $('statusPill').className='pill '+(status.exemption?'':'gray');$('statusPill').textContent=status.exemption?(status.exemption.kind==='absence'?'결석 면제':'지각 면제'):'미출석';
-    $('todayBox').innerHTML=`<div class="statusicon">🏀</div><h2>${status.exemption?(status.exemption.kind==='absence'?'결석 면제 신청 완료':'지각 면제 신청 완료'):'아직 출석 전이에요'}</h2><p class="sub">${status.exemption?'당일 정오 이전 신청이 접수됐어요.':'관리자가 보여주는 QR 코드를 스캔하세요.'}</p><div class="balance"><span>현재 예상 지각비 · 서버 시간</span><strong>${fmtMoney(status.current_fee)}</strong></div>`;
+    $('todayBox').innerHTML=`<div class="statusicon">🏀</div><h2>${status.exemption?(status.exemption.kind==='absence'?'결석 면제 신청 완료':'지각 면제 신청 완료'):'아직 출석 전이에요'}</h2><p class="sub">${status.exemption?(status.exemption.source==='admin'?'관리자가 면제 연락을 대신 등록했어요.':'당일 정오 이전 신청이 접수됐어요.'):'관리자가 보여주는 QR 코드를 스캔하세요.'}</p><div class="balance"><span>현재 예상 지각비 · 서버 시간</span><strong>${fmtMoney(status.current_fee)}</strong></div>`;
    }
    $('history').innerHTML=hist.length?hist.map(r=>`<div class="mutedcard row between"><div><strong>${html(r.attendance_date)}</strong><div class="small muted">${html(at(r.checked_at))} · ${r.method==='manual'?'관리자 수동':'QR 출석'}</div></div><strong class="${r.fee_dollars?'money':'money zero'}">${fmtMoney(r.fee_dollars)}</strong></div>`).join(''):'<p class="muted small">아직 출석 기록이 없습니다.</p>';
   }catch(e){$('todayBox').textContent=e.message;}
@@ -87,15 +87,15 @@ async function initStudent(){
    const [practices,history]=await Promise.all([api('/api/student/practices'),api('/api/student/exemptions')]);
    noticesByDate.clear();for(const p of practices)noticesByDate.set(p.practice_date,p);
    $('practiceList').innerHTML=practices.length?practices.map(p=>{
-     const text=p.exemption_kind==='absence'?'결석 면제':p.exemption_kind==='late'?'지각 면제':null;
-     const kind=p.exemption_kind?`<span class="pill">✓ ${text} 신청 완료</span>`:'';
+     const text=p.exemption_kind?(p.exemption_kind==='absence'?'결석':'지각')+(p.exemption_waived?' 면제':' · 기한 후 연락'):null;
+     const kind=p.exemption_kind?`<span class="pill ${p.exemption_waived?'':'gray'}">${p.exemption_waived?'✓ ':''}${text} ${p.exemption_source==='admin'?'관리자 등록':'신청 완료'}</span>`:'';
      const disabled=p.checked_at?'출석 완료':p.can_request?'':p.request_too_early?'2주 전부터 신청 가능':'신청 마감';
-     const action=p.checked_at?'':p.can_request?`<button type="button" class="btn main sm" data-notice="${html(p.practice_date)}">${text?'수정':'면제 신청'}</button>`:`<span class="pill gray">${disabled}</span>`;
-     return `<div class="practice-item"><div class="details"><strong>📅 ${html(practiceDateText(p.practice_date))}</strong><div class="meta">오후 6:00 · ${html(p.location||'장소 미정')} · 당일 정오 마감</div></div><div class="practice-actions">${kind}${action}${text&&p.can_request&&!p.checked_at?`<button type="button" class="btn ghost sm" data-cancel-notice="${html(p.practice_date)}">취소</button>`:''}</div></div>`;
+     const action=p.checked_at||p.exemption_source==='admin'?'':p.can_request?`<button type="button" class="btn main sm" data-notice="${html(p.practice_date)}">${text?'수정':'면제 신청'}</button>`:`<span class="pill gray">${disabled}</span>`;
+     return `<div class="practice-item"><div class="details"><strong>📅 ${html(practiceDateText(p.practice_date))}</strong><div class="meta">오후 6:00 · ${html(p.location||'장소 미정')} · 당일 정오 마감</div></div><div class="practice-actions">${kind}${action}${text&&p.can_request&&!p.checked_at&&p.exemption_source!=='admin'?`<button type="button" class="btn ghost sm" data-cancel-notice="${html(p.practice_date)}">취소</button>`:''}</div></div>`;
    }).join(''):'<p class="muted small">등록된 예정 연습이 없어요. 운영진이 연습 날짜를 등록하면 여기 표시됩니다.</p>';
    $('exemptionHistory').innerHTML=history.length?history.map(h=>{
-      const label=h.kind==='absence'?'결석 면제':'지각 면제';
-      return `<div class="notice-card"><div class="row between"><strong>${html(practiceDateText(h.practice_date))}</strong><span class="pill">✓ ${label}</span></div><div class="meta">${html(h.location||'장소 미정')} · 접수 ${html(at(h.requested_at))} (보스턴 시간)</div>${h.reason?`<p class="reason">${html(h.reason)}</p>`:''}<div class="meta">${h.checked_at?'출석 완료 · 지각비 $0':h.kind==='absence'?'결석 면제 처리':'지각비 면제 · 출석 여부 별도 확인'}</div></div>`;
+      const label=(h.kind==='absence'?'결석':'지각')+(h.waived?' 면제':' · 기한 후 연락');
+      return `<div class="notice-card"><div class="row between"><strong>${html(practiceDateText(h.practice_date))}</strong><span class="pill ${h.waived?'':'gray'}">${h.waived?'✓ ':''}${label}</span></div><div class="meta">${html(h.location||'장소 미정')} · ${h.source==='admin'?'관리자 대신 등록':'학생 직접 신청'}</div>${h.reason?`<p class="reason">${html(h.reason)}</p>`:''}<div class="meta">${!h.waived?'면제 미적용 · 출석 규칙에 따라 처리':h.checked_at?'출석 완료 · 지각비 $0':h.kind==='absence'?'결석 면제 처리':'지각비 면제 · 출석 여부 별도 확인'}</div></div>`;
    }).join(''):'<p class="muted small">아직 면제 신청 내역이 없어요.</p>';
   }catch(e){message('practiceMsg',e.message,'error');}
  }
@@ -163,8 +163,8 @@ async function initAdmin(){
   if(stationOwner&&watcher===null)startGpsLoop();
  }
  function paintRoster(d){
-  rosterData=d.students;$('present').textContent=d.present;$('total').textContent=d.total;$('absent').textContent=d.unexcused_absent;$('fees').textContent=d.total_fees;
-  $('roster').innerHTML=d.students.map(p=>`<tr><td><strong>${html(p.name)}</strong><div class="small muted">${html(p.username)}</div></td><td><span class="pill ${!p.checked_at?'gray':p.fee_dollars?'orange':''}">${!p.checked_at?(p.exemption_kind==='absence'?'결석 면제':p.exemption_kind==='late'?'미출석 · 지각 면제':'미출석'):(p.exemption_kind||p.admin_excused)?'면제 출석':p.fee_dollars?'지각':'출석'}</span></td><td class="nobr">${p.checked_at?html(at(p.checked_at)):'—'}</td><td class="nobr"><strong class="money ${p.fee_dollars?'':'zero'}">${p.checked_at?fmtMoney(p.fee_dollars):'—'}</strong>${p.checked_at&&p.fee_dollars>0?`<label class="fine-paid"><input type="checkbox" data-fee-paid="${p.id}" ${p.fee_paid?'checked':''} aria-label="${html(p.name)} 지각비 수납 완료">수납 완료</label>`:''}</td><td><div class="actions"><button class="btn ghost sm" data-op="edit" data-id="${p.id}">출석 수정</button><button class="btn ghost sm" data-op="password" data-id="${p.id}">비번 재설정</button><button class="btn danger sm" data-op="deactivate" data-id="${p.id}">삭제</button></div></td></tr>`).join('')||'<tr><td colspan="5">아직 등록된 학생이 없습니다.</td></tr>';
+  rosterData=d.students;const currentProxy=$('proxyStudent').value;$('proxyStudent').innerHTML=d.students.map(p=>`<option value="${p.id}">${html(p.name)} (${html(p.username)})</option>`).join('');if(currentProxy&&d.students.some(p=>String(p.id)===currentProxy))$('proxyStudent').value=currentProxy;$('present').textContent=d.present;$('total').textContent=d.total;$('absent').textContent=d.unexcused_absent;$('fees').textContent=d.total_fees;
+  $('roster').innerHTML=d.students.map(p=>`<tr><td><strong>${html(p.name)}</strong><div class="small muted">${html(p.username)}</div></td><td><span class="pill ${!p.checked_at?'gray':p.fee_dollars?'orange':''}">${!p.checked_at?(p.exemption_kind==='absence'&&p.exemption_waived?'결석 면제':p.exemption_kind==='late'&&p.exemption_waived?'미출석 · 지각 면제':p.exemption_kind?'사전 연락 · 면제 아님':'미출석'):((p.exemption_kind&&p.exemption_waived)||p.admin_excused)?'면제 출석':p.fee_dollars?'지각':'출석'}</span></td><td class="nobr">${p.checked_at?html(at(p.checked_at)):'—'}</td><td class="nobr"><strong class="money ${p.fee_dollars?'':'zero'}">${p.checked_at?fmtMoney(p.fee_dollars):'—'}</strong>${p.checked_at&&p.fee_dollars>0?`<label class="fine-paid"><input type="checkbox" data-fee-paid="${p.id}" ${p.fee_paid?'checked':''} aria-label="${html(p.name)} 지각비 수납 완료">수납 완료</label>`:''}</td><td><div class="actions"><button class="btn ghost sm" data-op="edit" data-id="${p.id}">출석 수정</button><button class="btn ghost sm" data-op="password" data-id="${p.id}">비번 재설정</button><button class="btn danger sm" data-op="deactivate" data-id="${p.id}">삭제</button></div></td></tr>`).join('')||'<tr><td colspan="5">아직 등록된 학생이 없습니다.</td></tr>';
   const options=d.students.filter(p=>!p.checked_at).map(p=>`<option value="${p.id}">${html(p.name)} (${html(p.username)})</option>`).join('');$('manualStudent').innerHTML=options||'<option value="">대상 없음</option>';
  }
  async function refresh(){
@@ -238,12 +238,12 @@ async function initAdmin(){
   const today=c.now.slice(0,10);
   const shown=adminNotices.filter(n=>filterNotices==='all'||(filterNotices==='upcoming'?n.practice_date>=today:n.practice_date<today));
   $('exemptionList').innerHTML=shown.length?shown.map(n=>{
-     const tag=n.kind==='absence'?'결석 면제':'지각 면제';
-     return `<div class="notice-card"><div class="row between"><div><strong>${html(n.name)}</strong> <span class="small muted">${html(n.username)}</span></div><span class="pill">✓ ${tag}</span></div><div class="meta">${html(practiceDateText(n.practice_date))} · ${html(n.location||'장소 미정')} · 접수 ${html(at(n.requested_at))} (보스턴 시간)</div>${n.reason?`<p class="reason">${html(n.reason)}</p>`:''}<div class="meta">${n.checked_at?'출석 완료 · 지각비 $0':n.kind==='absence'?'결석 면제':'지각비 면제 · 미출석 시 결석 별도'}</div></div>`;
+     const tag=(n.kind==='absence'?'결석':'지각')+(n.waived?' 면제':' · 기한 후 연락');
+     return `<div class="notice-card"><div class="row between"><div><strong>${html(n.name)}</strong> <span class="small muted">${html(n.username)}</span></div><span class="pill ${n.waived?'':'gray'}">${n.waived?'✓ ':''}${tag}</span></div><div class="meta">${html(practiceDateText(n.practice_date))} · ${html(n.location||'장소 미정')} · ${n.source==='admin'?'관리자 대신 등록':'학생 직접 신청'}</div>${n.reason?`<p class="reason">${html(n.reason)}</p>`:''}<div class="meta">${!n.waived?'면제 미적용 · 기존 출석 규칙대로 처리':n.checked_at?'출석 완료 · 지각비 $0':n.kind==='absence'?'결석 면제':'지각비 면제 · 미출석 시 결석 별도'}</div>${n.source==='admin'?`<button type="button" class="btn ghost sm" data-proxy-edit="${n.student_id}|${html(n.practice_date)}">등록 내용 수정</button>`:''}</div>`;
   }).join(''):'<p class="muted small">해당하는 면제 신청이 없습니다.</p>';
  }
  async function refreshAdminNotices(){
-  try{const [p,n]=await Promise.all([api('/api/admin/practices'),api('/api/admin/exemptions')]);practiceRows=p;adminNotices=n;renderSchedules();renderAdminNotices();}
+  try{const [p,n]=await Promise.all([api('/api/admin/practices'),api('/api/admin/exemptions')]);practiceRows=p;adminNotices=n;const keep=$('proxyPractice').value;$('proxyPractice').innerHTML=p.map(x=>`<option value="${html(x.practice_date)}">${html(practiceDateText(x.practice_date))} · ${html(x.location||'장소 미정')}</option>`).join('');if(p.some(x=>x.practice_date===keep))$('proxyPractice').value=keep;renderSchedules();renderAdminNotices();}
   catch(e){message('adminExemptionMsg',e.message,'error');}
  }
  $('savePractice').addEventListener('click',async()=>{
@@ -262,7 +262,21 @@ async function initAdmin(){
  });
  [['filterNoticesAll','all'],['filterNoticesUpcoming','upcoming'],['filterNoticesPast','past']].forEach(([id,choice])=>$(id).addEventListener('click',()=>{filterNotices=choice;renderAdminNotices();}));
  await refreshAdminNotices();
-
+ $('saveProxyNotice').addEventListener('click',async()=>{
+  const studentId=Number($('proxyStudent').value),practiceDate=$('proxyPractice').value;
+  if(!studentId||!practiceDate){message('proxyNoticeMsg','학생과 연습 날짜를 선택해 주세요.','error');return;}
+  const button=$('saveProxyNotice');button.disabled=true;
+  try{await api('/api/admin/exemptions/manual',{method:'POST',body:{student_id:studentId,practice_date:practiceDate,kind:$('proxyKind').value,waived:$('proxyWaived').value==='true',reason:$('proxyReason').value}});
+   message('proxyNoticeMsg','학생 대신 연락을 등록했습니다.');$('proxyReason').value='';await Promise.all([refreshAdminNotices(),refresh()]);}
+  catch(e){message('proxyNoticeMsg',e.message,'error');}finally{button.disabled=false;}
+ });
+ $('exemptionList').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-proxy-edit]');if(!b)return;
+  const [id,day]=b.dataset.proxyEdit.split('|');const n=adminNotices.find(x=>String(x.student_id)===id&&x.practice_date===day);
+  if(!n)return;$('proxyStudent').value=id;$('proxyPractice').value=day;$('proxyKind').value=n.kind;$('proxyWaived').value=n.waived?'true':'false';$('proxyReason').value=n.reason||'';
+  $('adminProxyNoticeSection').scrollIntoView({behavior:'smooth',block:'center'});
+ });
+ 
  const editDialog=$('attendanceEditDialog');
  function openAttendanceEdit(person){
    $('attendanceEditForm').dataset.studentId=String(person.id);
