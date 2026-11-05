@@ -52,7 +52,10 @@ async function initStudent(){
   try{
    const [status,hist]=await Promise.all([api('/api/student/status'),api('/api/student/history')]);
    $('dateLabel').textContent=md(status.now);
-   if(status.checkin){
+   if(!status.practice_today && !status.checkin){
+    $('statusPill').className='pill gray';$('statusPill').textContent='연습 없음';
+    $('todayBox').innerHTML='<div class="statusicon">🏀</div><h2>오늘은 연습이 없는 날이에요</h2><p class="sub">등록된 연습 일정이 없어서 출석 체크와 지각비가 발생하지 않습니다.</p><div class="balance"><span>오늘 지각비</span><strong>$0</strong></div>';
+   }else if(status.checkin){
     const fee=status.checkin.fee_dollars||0;
     const hasNotice=Boolean(status.exemption);
     $('statusPill').className='pill '+(fee?'orange':'');$('statusPill').textContent=fee?'지각 출석':hasNotice?'면제 출석':'출석 완료';
@@ -86,7 +89,7 @@ async function initStudent(){
    $('practiceList').innerHTML=practices.length?practices.map(p=>{
      const text=p.exemption_kind==='absence'?'결석 면제':p.exemption_kind==='late'?'지각 면제':null;
      const kind=p.exemption_kind?`<span class="pill">✓ ${text} 신청 완료</span>`:'';
-     const disabled=p.checked_at?'출석 완료':p.can_request?'':'신청 마감';
+     const disabled=p.checked_at?'출석 완료':p.can_request?'':p.request_too_early?'2주 전부터 신청 가능':'신청 마감';
      const action=p.checked_at?'':p.can_request?`<button type="button" class="btn main sm" data-notice="${html(p.practice_date)}">${text?'수정':'면제 신청'}</button>`:`<span class="pill gray">${disabled}</span>`;
      return `<div class="practice-item"><div class="details"><strong>📅 ${html(practiceDateText(p.practice_date))}</strong><div class="meta">오후 6:00 · ${html(p.location||'장소 미정')} · 당일 정오 마감</div></div><div class="practice-actions">${kind}${action}${text&&p.can_request&&!p.checked_at?`<button type="button" class="btn ghost sm" data-cancel-notice="${html(p.practice_date)}">취소</button>`:''}</div></div>`;
    }).join(''):'<p class="muted small">등록된 예정 연습이 없어요. 운영진이 연습 날짜를 등록하면 여기 표시됩니다.</p>';
@@ -152,7 +155,7 @@ async function initAdmin(){
  function setStationState(d){
   stationOwner=d.station_owner&&d.station_active;const live=stationOwner&&d.station_live;
   $('stationStatus').className='pill '+(live?'':'gray');$('stationStatus').textContent=live?'QR 활성화':'비활성';
-  $('startStation').textContent=stationOwner?'📍 위치 새로고침':'📍 QR 시작';$('stopStation').disabled=!stationOwner;
+  $('startStation').textContent=stationOwner?'📍 위치 새로고침':'📍 QR 시작';$('startStation').disabled=!d.practice_today;$('stopStation').disabled=!stationOwner;
   if(d.qr_available && !qrShown){
    $('qrImg').src='/api/admin/qr.png?x='+Date.now();$('qrImg').onload=()=>{reveal('qrImg');hide('qrPlaceholder');qrShown=true;};
    $('qrImg').onerror=()=>{qrShown=false;hide('qrImg');reveal('qrPlaceholder');};

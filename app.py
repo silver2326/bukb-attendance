@@ -57,6 +57,7 @@ DIST_LIMIT = float(os.getenv('MAX_DISTANCE_METERS', '10'))
 GPS_LIMIT = float(os.getenv('MAX_GPS_ACCURACY_METERS', '50'))
 STATION_MAX_AGE = int(os.getenv('STATION_MAX_AGE_SECONDS', '20'))
 EXEMPTION_DEADLINE = dtime(12, 0)  # 12:00 PM America/New_York, inclusive
+EXEMPTION_ADVANCE_DAYS = 14  # Requests only for practice days up to 2 weeks ahead
 COOKIE_NAME = 'courtcheck_session'
 DEVICE_COOKIE = 'courtcheck_device'
 SESSION_DAYS = 14
@@ -104,7 +105,10 @@ def late_fee(current: datetime) -> int:
 
 
 def fee_info(current: datetime) -> dict:
-    fee = late_fee(current)
+    # A displayed time-based fee is only meaningful on a scheduled practice day.
+    with db() as con:
+        practice = is_practice_day(con, current.date().isoformat())
+    fee = late_fee(current) if practice else 0
     return {'fee_dollars': fee, 'is_late': fee > 0}
 
 
@@ -445,11 +449,17 @@ class ExemptionPayload(BaseModel):
     reason: str = Field(default='', max_length=250)
 
 
+def is_practice_day(con, day: str) -> bool:
+    return bool(con.execute('SELECT 1 FROM practices WHERE practice_date=?', (day,)).fetchone())
+
+
 def exemption_open(practice_day: str, current: datetime | None = None) -> bool:
-    """An authenticated student's notice is auto-approved through 12:00:00 ET."""
+    """Accept notice up to two weeks ahead, until noon on practice day (Boston time)."""
     current = current or now()
-    deadline = datetime.combine(date.fromisoformat(practice_day), EXEMPTION_DEADLINE, TZ)
-    return current <= deadline
+    practice_date = date.fromisoformat(practice_day)
+    days_until = (practice_date - current.date()).days
+    deadline = datetime.combine(practice_date, EXEMPTION_DEADLINE, TZ)
+    return 0 <= days_until <= EXEMPTION_ADVANCE_DAYS and current <= deadline
 
 
 def exemption_record(con, student_id: int, day: str):
@@ -494,11 +504,14 @@ def static_file(filename: str):
 def config():
     current = now()
     a, b = window_bounds(current.date())
+    with db() as con:
+        scheduled = is_practice_day(con, current.date().isoformat())
     return dict(now=current.isoformat(timespec='seconds'), time_zone=TIME_ZONE_NAME,
-                start=START, grace_end=GRACE_END, end=END, open=window_open(current),
-                opens_at=a.isoformat(), closes_at=b.isoformat(),
+                start=START, grace_end=GRACE_END, end=END, open=scheduled and window_open(current),
+                practice_today=scheduled, opens_at=a.isoformat(), closes_at=b.isoformat(),
                 interval_minutes=FEE_INTERVAL_MINUTES, fee_per_interval=FEE_PER_INTERVAL,
-                current_fee=late_fee(current), exemption_deadline='12:00', distance_limit_m=DIST_LIMIT,
+                current_fee=late_fee(current) if scheduled else 0, exemption_deadline='12:00',
+                exemption_advance_days=EXEMPTION_ADVANCE_DAYS, distance_limit_m=DIST_LIMIT,
                 max_accuracy_m=GPS_LIMIT)
 
 
@@ -582,7 +595,9 @@ def student_practices(req: Request):
                               LEFT JOIN attendance a ON a.attendance_date=p.practice_date AND a.student_id=?
                               WHERE p.practice_date>=? ORDER BY p.practice_date LIMIT 120''',
                            (user['id'], user['id'], today)).fetchall()
-    return [{**dict(r), 'can_request': exemption_open(r['practice_date'])} for r in rows]
+    return [{**dict(r), 'can_request': exemption_open(r['practice_date']),
+             'request_too_early': (date.fromisoformat(r['practice_date'])-now().date()).days > EXEMPTION_ADVANCE_DAYS}
+            for r in rows]
 
 
 @app.get('/api/student/exemptions')
@@ -604,7 +619,7 @@ def submit_exemption(payload: ExemptionPayload, req: Request):
     day = date_str(payload.practice_date)
     current = now()  # Deadline always uses server time in Boston, not browser time.
     if not exemption_open(day, current):
-        raise HTTPException(403, '신청 기한이 지났습니다. 연습 당일 보스턴 시간 정오(12:00)까지 신청해 주세요.')
+        raise HTTPException(403, '면제 신청은 연습일 2주 전부터 당일 오후 12:00까지만 가능합니다.')
     with db() as con:
         practice = con.execute('SELECT practice_date FROM practices WHERE practice_date=?', (day,)).fetchone()
         if not practice:
@@ -626,7 +641,7 @@ def cancel_exemption(practice_date: str, req: Request):
     user = require_login(req, 'student')
     day = date_str(practice_date)
     if not exemption_open(day):
-        raise HTTPException(403, '연습 당일 정오 이후에는 면제 신청을 취소할 수 없습니다.')
+        raise HTTPException(403, '면제 신청은 연습일 2주 전부터 당일 오후 12:00까지만 변경·취소할 수 있습니다.')
     with db() as con:
         removed = con.execute('DELETE FROM exemptions WHERE practice_date=? AND student_id=?',
                               (day, user['id'])).rowcount
@@ -654,6 +669,8 @@ def checkin(payload: CheckinPayload, req: Request):
     device_digest = browser_device_hash(req)
     coords_valid(payload.lat, payload.lon, payload.accuracy)
     with db() as con:
+        if not is_practice_day(con, current.date().isoformat()):
+            raise HTTPException(403, '오늘은 등록된 연습 일정이 없어 QR 출석과 지각비가 발생하지 않습니다.')
         existing = con.execute('SELECT * FROM attendance WHERE student_id=? AND attendance_date=?',
                                (user['id'], current.date().isoformat())).fetchone()
         if existing:
@@ -702,20 +719,23 @@ def admin_overview(req: Request, date: str | None = None):
                                   LEFT JOIN exemptions e ON e.student_id=u.id AND e.practice_date=?
                                   WHERE u.role='student' AND u.active=1 ORDER BY u.name COLLATE NOCASE''', (d,d)).fetchall()
         station = station_for_today(con)
+        selected_practice = is_practice_day(con, d)
+        today_practice = is_practice_day(con, current.date().isoformat())
     station_owner = bool(station and station['session_id'] == user['sid'])
     live = station_live(station, current)
     students = [dict(r) for r in roster]
     return dict(date=d, today=current.date().isoformat(), now=current.isoformat(timespec='seconds'),
-                open=window_open(current), start=START, grace_end=GRACE_END, end=END,
+                open=today_practice and window_open(current), practice_today=today_practice,
+                selected_practice=selected_practice, start=START, grace_end=GRACE_END, end=END,
                 interval_minutes=FEE_INTERVAL_MINUTES, fee_per_interval=FEE_PER_INTERVAL,
                 station_active=bool(station and station['active']), station_owner=station_owner,
                 station_live=live, station_accuracy_m=station['gps_accuracy_m'] if station and live else None,
                 station_age_s=round(current.timestamp()-station['updated_at']) if station and station['updated_at'] else None,
-                qr_available=window_open(current) and station_owner and live,
+                qr_available=today_practice and window_open(current) and station_owner and live,
                 students=students,
                 total=len(students), present=sum(1 for r in students if r['checked_at']),
                 excused=sum(1 for r in students if r['exemption_kind'] or r['admin_excused']),
-                unexcused_absent=sum(1 for r in students if not r['checked_at'] and r['exemption_kind'] != 'absence'),
+                unexcused_absent=sum(1 for r in students if not r['checked_at'] and r['exemption_kind'] != 'absence') if selected_practice else 0,
                 total_fees=sum(r['fee_dollars'] or 0 for r in students),
                 fees_paid=sum((r['fee_dollars'] or 0) for r in students if r['fee_paid']),
                 fees_unpaid=sum((r['fee_dollars'] or 0) for r in students if not r['fee_paid']))
@@ -781,6 +801,8 @@ def start_station(payload: GeoPayload, req: Request):
     if current >= closing:
         raise HTTPException(403, '오늘 출석 가능 시간이 종료되었습니다.')
     with db() as con:
+        if not is_practice_day(con, current.date().isoformat()):
+            raise HTTPException(403, '오늘은 등록된 연습 일정이 없습니다. 먼저 연습 일정을 등록해 주세요.')
         # One QR display device per day. Starting from another admin session replaces it.
         con.execute('''INSERT INTO stations
                        (attendance_date,session_id,active,lat,lon,gps_accuracy_m,updated_at,started_at)
@@ -825,6 +847,8 @@ def qr_image(req: Request):
     if not window_open(current):
         raise HTTPException(403, '지금은 출석 시간이 아닙니다.')
     with db() as con:
+        if not is_practice_day(con, current.date().isoformat()):
+            raise HTTPException(403, '오늘은 등록된 연습 일정이 없어 QR 출석을 열 수 없습니다.')
         station = station_for_today(con)
     if not station or not station_live(station, current) or station['session_id'] != user['sid']:
         raise HTTPException(409, 'QR 표시 기기 위치가 갱신되지 않았습니다.')

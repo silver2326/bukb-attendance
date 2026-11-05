@@ -80,3 +80,45 @@ def test_exemption_date_windows(tmp_path, monkeypatch):
     assert not mod.exemption_open('2026-11-04',at(12,0,1))
     assert mod.exemption_open('2026-11-05',at(22,30))
     assert not mod.exemption_open('2026-11-03',at(9,0))
+
+
+def test_two_week_notice_window(tmp_path, monkeypatch):
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    monkeypatch.delenv('REQUIRE_DATABASE_URL', raising=False)
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    spec = importlib.util.spec_from_file_location('bukb_two_weeks', os.path.join(root, 'app.py'))
+    mod = importlib.util.module_from_spec(spec); sys.modules[spec.name]=mod; spec.loader.exec_module(mod)
+    at = datetime(2026, 11, 4, 22, 30, tzinfo=mod.TZ)
+    assert mod.exemption_open('2026-11-18', at)  # Exactly two weeks out
+    assert not mod.exemption_open('2026-11-19', at)  # Beyond two weeks
+    assert not mod.exemption_open('2026-11-03', at)
+
+
+def test_off_day_fee_stays_zero(tmp_path, monkeypatch):
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+    sys.path.insert(0, root)
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    monkeypatch.delenv('REQUIRE_DATABASE_URL', raising=False)
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    monkeypatch.setenv('ADMIN_USERNAME', 'testcoach')
+    monkeypatch.setenv('ADMIN_PASSWORD', 'TestPasswordStrong!')
+    spec=importlib.util.spec_from_file_location('bukb_offday', os.path.join(root, 'app.py'))
+    mod=importlib.util.module_from_spec(spec);sys.modules[spec.name]=mod;spec.loader.exec_module(mod)
+    mod.now=lambda: datetime(2026,11,4,22,30,tzinfo=mod.TZ)
+    admin=TestClient(mod.app)
+    assert admin.post('/api/login',json={'username':'testcoach','password':'TestPasswordStrong!'}).status_code==200
+    student=admin.post('/api/admin/students',json={'username':'tester','name':'Tester','password':'StrongPass1234!'}); assert student.status_code==200
+    pupil=TestClient(mod.app)
+    assert pupil.post('/api/login',json={'username':'tester','password':'StrongPass1234!'}).status_code==200
+    config=pupil.get('/api/public/config').json()
+    assert config['practice_today'] is False and config['current_fee']==0 and config['open'] is False
+    status=pupil.get('/api/student/status').json()
+    assert status['practice_today'] is False and status['current_fee']==0
+    overview=admin.get('/api/admin/overview?date=2026-11-04').json()
+    assert overview['unexcused_absent']==0
+    assert admin.post('/api/admin/start',json={'lat':42.35,'lon':-71.11,'accuracy':5}).status_code==403
+    assert pupil.post('/api/checkin',json={'lat':42.35,'lon':-71.11,'accuracy':5,'token':'invalid'}).status_code==403
+    assert admin.post('/api/admin/practices',json={'practice_date':'2026-11-04'}).status_code==200
+    config=pupil.get('/api/public/config').json()
+    assert config['practice_today'] is True and config['current_fee']>0 and config['open'] is True

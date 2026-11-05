@@ -39,6 +39,8 @@ def test_attendance_fees_and_daily_browser_limit(tmp_path):
     assert post(b, '/api/login', {'username':'seoyeon','password':'1234abcd!'}).status_code == 200
     assert post(other_browser, '/api/login', {'username':'minsu','password':'1234abcd!'}).status_code == 200
 
+    # QR attendance is only available on an explicitly scheduled practice day.
+    assert post(admin, '/api/admin/practices', {'practice_date':'2026-11-04','location':'Court 2'}).status_code == 200
     geo={'lat':42.35, 'lon':-71.11, 'accuracy':5}
     assert post(admin,'/api/admin/start',geo).status_code == 200
     with app_mod.db() as con:

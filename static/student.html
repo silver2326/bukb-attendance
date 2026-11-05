@@ -3,24 +3,24 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#D71927"><title>내 출석 | BUKB</title>
-  <link rel="stylesheet" href="/static/style.css?v=20261104-2">
+  <link rel="stylesheet" href="/static/style.css?v=20261104-4">
 </head>
 <body>
   <header class="topbar"><div class="wrap row between topbar-inner">
     <a class="brand" href="/student" aria-label="BUKB 내 출석"><img class="brand-logo" src="/static/bukb-logo.png" alt="BUKB 로고"></a>
-    <div class="toplinks"><span class="user-badge" id="headerName"></span><button id="logout" class="logout-btn">나가기</button></div>
+    <div class="toplinks"><span class="user-badge" id="headerName"></span><button id="logout" class="logout-btn">로그아웃</button></div>
   </div></header>
   <main class="wrap"><div class="studentmain">
     <section class="page-heading"><span class="eyebrow">PLAYER / DASHBOARD</span><h1 id="greeting">안녕하세요!</h1><p class="sub" id="dateLabel">오늘의 출석 기록을 확인하세요.</p></section>
     <section class="panel today-panel"><div class="panelhead"><div><span class="section-index">01 / TODAY</span><h2>오늘의 출석</h2></div><span class="pill gray" id="statusPill">확인 중</span></div><div id="todayBox" class="today-content center"><div class="statusicon">⌛</div><h2>출석 정보를 확인하고 있어요</h2></div><div class="checkin-tip"><span class="tip-icon">⌁</span><p>체육관에 있는 QR 코드를 스캔해 주세요. 서버 시간과 위치를 확인해 자동으로 출석 처리됩니다.</p></div></section>
     <div class="quick-links sectiongap" aria-label="학생 메뉴"><a href="#practiceSection">📅 연습 일정 · 면제 신청</a><a href="#exemptionHistorySection">🛡 면제 신청 내역</a></div>
-    <section class="panel sectiongap" id="practiceSection"><div class="panelhead"><div><span class="section-index">02 / PRACTICE</span><h2>연습 일정 · 면제 신청</h2><p class="minitext">연습 당일 보스턴 시간 오후 12:00까지 신청하면 결석·지각비 자동 면제</p></div></div><div id="practiceList" class="stack"><p class="muted">연습 일정을 불러오는 중...</p></div><div id="practiceMsg" class="hidden" role="status"></div></section>
+    <section class="panel sectiongap" id="practiceSection"><div class="panelhead"><div><span class="section-index">02 / PRACTICE</span><h2>연습 일정 · 면제 신청</h2><p class="minitext">연습 당일 오후 12:00까지 신청하면 결석·지각비 면제</p></div></div><div id="practiceList" class="stack"><p class="muted">연습 일정을 불러오는 중...</p></div><div id="practiceMsg" class="hidden" role="status"></div><p class="help sectiongap">※ 면제 신청은 오늘부터 최대 2주 이내의 연습에 대해서만 가능합니다.</p></section>
     <section class="panel sectiongap" id="exemptionHistorySection"><div class="panelhead"><div><span class="section-index">03 / EXEMPTIONS</span><h2>면제 신청 내역</h2></div><span class="pill">자동 승인</span></div><div id="exemptionHistory" class="stack"><p class="muted">불러오는 중...</p></div></section>
     <section class="panel sectiongap"><div class="panelhead"><div><span class="section-index">04 / RECORD</span><h2>최근 출석 기록</h2></div><span class="small muted">최근 30회</span></div><div id="history" class="stack"><p class="muted">불러오는 중...</p></div></section>
     <section class="panel sectiongap"><div class="panelhead"><div><span class="section-index">05 / ACCOUNT</span><h2>비밀번호 변경</h2></div></div><div class="fieldrow"><div class="input"><label for="oldPassword">현재 비밀번호</label><input type="password" id="oldPassword" autocomplete="current-password"></div><div class="input"><label for="newPassword">새 비밀번호 (8자 이상)</label><input type="password" id="newPassword" autocomplete="new-password"></div></div><button class="btn ghost full" id="changePassword">비밀번호 변경 →</button><div id="passwordMsg" class="hidden" role="status"></div></section>
     <p class="bottom-note">BUKB · ONE TEAM. ONE COURT.</p>
   </div></main>
-  <dialog id="noticeDialog" class="notice-dialog" aria-labelledby="noticeTitle"><form id="noticeForm" class="notice-form"><div class="row between"><h2 id="noticeTitle">연습 면제 신청</h2><button type="button" class="close-dialog" id="closeNotice" aria-label="닫기">✕</button></div><p id="noticeDate" class="small muted"></p><div class="input"><label for="noticeKind">신청 유형</label><select id="noticeKind" required><option value="absence">결석 면제</option><option value="late">지각 면제</option></select></div><div class="input"><label for="noticeReason">신청 사유 (선택)</label><textarea id="noticeReason" maxlength="250" placeholder="예: 수업, 시험, 개인 일정 등"></textarea></div><p class="help">당일 정오까지 접수하면 자동 면제됩니다. 신청 내용은 관리자에게 전달돼요.</p><div class="tools"><button type="button" class="btn ghost grow" id="cancelNotice">취소</button><button type="submit" class="btn main grow" id="submitNotice">면제 신청하기</button></div><div id="noticeMsg" class="hidden" role="status"></div></form></dialog>
-  <script src="/static/app.js?v=20261104-2"></script>
+  <dialog id="noticeDialog" class="notice-dialog" aria-labelledby="noticeTitle"><form id="noticeForm" class="notice-form"><div class="row between"><h2 id="noticeTitle">연습 면제 신청</h2><button type="button" class="close-dialog" id="closeNotice" aria-label="닫기">✕</button></div><p id="noticeDate" class="small muted"></p><div class="input"><label for="noticeKind">신청 유형</label><select id="noticeKind" required><option value="absence">결석 면제</option><option value="late">지각 면제</option></select></div><div class="input"><label for="noticeReason">신청 사유 (선택)</label><textarea id="noticeReason" maxlength="250" placeholder="예: 수업, 시험, 개인 일정 등"></textarea></div><p class="help">연습일 2주 전부터 당일 오후 12:00까지 접수하면 자동 면제됩니다. 신청 내용은 관리자에게 전달돼요.</p><div class="tools"><button type="button" class="btn ghost grow" id="cancelNotice">취소</button><button type="submit" class="btn main grow" id="submitNotice">면제 신청하기</button></div><div id="noticeMsg" class="hidden" role="status"></div></form></dialog>
+  <script src="/static/app.js?v=20261104-4"></script>
 </body>
 </html>
