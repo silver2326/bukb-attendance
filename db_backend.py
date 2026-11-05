@@ -136,6 +136,20 @@ CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS practices (
+    practice_date TEXT PRIMARY KEY,
+    location TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS exemptions (
+    practice_date TEXT NOT NULL REFERENCES practices(practice_date),
+    student_id INTEGER NOT NULL REFERENCES users(id),
+    kind TEXT NOT NULL CHECK (kind IN ('absence','late')),
+    reason TEXT NOT NULL DEFAULT '',
+    requested_at TEXT NOT NULL,
+    PRIMARY KEY (practice_date, student_id)
+);
+CREATE INDEX IF NOT EXISTS idx_exemptions_student ON exemptions(student_id,practice_date);
 '''
 
 
