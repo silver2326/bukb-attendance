@@ -25,12 +25,12 @@ services:
       - key: LATE_FEE_DOLLARS
         value: "10"
       - key: MAX_DISTANCE_METERS
-        value: "10"
+        value: "804.672"
       - key: MAX_GPS_ACCURACY_METERS
         value: "50"
       - key: STATION_MAX_AGE_SECONDS
         value: "20"
       - key: ADMIN_USERNAME
-        value: coach
+        value: bostonu_kb
       - key: ADMIN_PASSWORD
         sync: false
