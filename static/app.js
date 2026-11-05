@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 const html = v => String(v ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const fmtMoney = x => '$' + Number(x || 0).toLocaleString('en-US');
 const at = iso => iso ? new Date(iso).toLocaleTimeString('ko-KR',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}) : '—';
+const practiceDateText = day => day ? new Date(day+'T12:00:00').toLocaleDateString('ko-KR',{year:'numeric',month:'short',day:'numeric',weekday:'short'}) : '—';
 const md = iso => iso ? new Date(iso).toLocaleDateString('ko-KR',{timeZone:'America/New_York',year:'numeric',month:'long',day:'numeric',weekday:'long'}) : '';
 function message(id, text, kind=''){const el=$(id);if(!el)return;el.className='msg'+(kind?' '+kind:'');el.textContent=text;}
 function hide(id){const el=$(id);if(el)el.classList.add('hidden');}
@@ -53,15 +54,63 @@ async function initStudent(){
    $('dateLabel').textContent=md(status.now);
    if(status.checkin){
     const fee=status.checkin.fee_dollars||0;
-    $('statusPill').className='pill '+(fee?'orange':'');$('statusPill').textContent=fee?'지각 출석':'출석 완료';
-    $('todayBox').innerHTML=`<div class="statusicon">${fee?'🕒':'✅'}</div><h2>${fee?'지각 출석이 기록됐어요':'출석 완료!'}</h2><p class="sub">출석 시간: <strong>${html(at(status.checkin.checked_at))}</strong></p><div class="balance ${fee?'orange':''}"><span>지각비</span><strong>${fmtMoney(fee)}</strong></div>`;
+    const hasNotice=Boolean(status.exemption);
+    $('statusPill').className='pill '+(fee?'orange':'');$('statusPill').textContent=fee?'지각 출석':hasNotice?'면제 출석':'출석 완료';
+    $('todayBox').innerHTML=`<div class="statusicon">${fee?'🕒':'✅'}</div><h2>${fee?'지각 출석이 기록됐어요':'출석 완료!'}</h2><p class="sub">출석 시간: <strong>${html(at(status.checkin.checked_at))}</strong></p><div class="balance ${fee?'orange':''}"><span>${hasNotice?'면제 적용 · 지각비':'지각비'}</span><strong>${fmtMoney(fee)}</strong></div>`;
    }else{
-    $('statusPill').className='pill gray';$('statusPill').textContent='미출석';
-    $('todayBox').innerHTML=`<div class="statusicon">🏀</div><h2>아직 출석 전이에요</h2><p class="sub">관리자가 보여주는 QR 코드를 스캔하세요.</p><div class="balance"><span>현재 예상 지각비 · 서버 시간</span><strong>${fmtMoney(status.current_fee)}</strong></div>`;
+    $('statusPill').className='pill '+(status.exemption?'':'gray');$('statusPill').textContent=status.exemption?(status.exemption.kind==='absence'?'결석 면제':'지각 면제'):'미출석';
+    $('todayBox').innerHTML=`<div class="statusicon">🏀</div><h2>${status.exemption?(status.exemption.kind==='absence'?'결석 면제 신청 완료':'지각 면제 신청 완료'):'아직 출석 전이에요'}</h2><p class="sub">${status.exemption?'당일 정오 이전 신청이 접수됐어요.':'관리자가 보여주는 QR 코드를 스캔하세요.'}</p><div class="balance"><span>현재 예상 지각비 · 서버 시간</span><strong>${fmtMoney(status.current_fee)}</strong></div>`;
    }
    $('history').innerHTML=hist.length?hist.map(r=>`<div class="mutedcard row between"><div><strong>${html(r.attendance_date)}</strong><div class="small muted">${html(at(r.checked_at))} · ${r.method==='manual'?'관리자 수동':'QR 출석'}</div></div><strong class="${r.fee_dollars?'money':'money zero'}">${fmtMoney(r.fee_dollars)}</strong></div>`).join(''):'<p class="muted small">아직 출석 기록이 없습니다.</p>';
   }catch(e){$('todayBox').textContent=e.message;}
  }
+
+ const noticesByDate=new Map();
+ const noticeDialog=$('noticeDialog');
+ function openNotice(day){
+  const practice=noticesByDate.get(day);if(!practice||!practice.can_request||practice.checked_at)return;
+  $('noticeForm').dataset.day=day;
+  $('noticeDate').textContent=practiceDateText(day)+' · 오후 6:00'+(practice.location?' · '+practice.location:'');
+  $('noticeKind').value=practice.exemption_kind||'absence';
+  $('noticeReason').value=practice.exemption_reason||'';
+  hide('noticeMsg');noticeDialog.showModal();
+ }
+ function closeNotice(){noticeDialog.close();}
+ $('closeNotice').addEventListener('click',closeNotice);
+ $('cancelNotice').addEventListener('click',closeNotice);
+ noticeDialog.addEventListener('click',e=>{if(e.target===noticeDialog)closeNotice();});
+ async function refreshStudentNotices(){
+  try{
+   const [practices,history]=await Promise.all([api('/api/student/practices'),api('/api/student/exemptions')]);
+   noticesByDate.clear();for(const p of practices)noticesByDate.set(p.practice_date,p);
+   $('practiceList').innerHTML=practices.length?practices.map(p=>{
+     const text=p.exemption_kind==='absence'?'결석 면제':p.exemption_kind==='late'?'지각 면제':null;
+     const kind=p.exemption_kind?`<span class="pill">✓ ${text} 신청 완료</span>`:'';
+     const disabled=p.checked_at?'출석 완료':p.can_request?'':'신청 마감';
+     const action=p.checked_at?'':p.can_request?`<button type="button" class="btn main sm" data-notice="${html(p.practice_date)}">${text?'수정':'면제 신청'}</button>`:`<span class="pill gray">${disabled}</span>`;
+     return `<div class="practice-item"><div class="details"><strong>📅 ${html(practiceDateText(p.practice_date))}</strong><div class="meta">오후 6:00 · ${html(p.location||'장소 미정')} · 당일 정오 마감</div></div><div class="practice-actions">${kind}${action}${text&&p.can_request&&!p.checked_at?`<button type="button" class="btn ghost sm" data-cancel-notice="${html(p.practice_date)}">취소</button>`:''}</div></div>`;
+   }).join(''):'<p class="muted small">등록된 예정 연습이 없어요. 운영진이 연습 날짜를 등록하면 여기 표시됩니다.</p>';
+   $('exemptionHistory').innerHTML=history.length?history.map(h=>{
+      const label=h.kind==='absence'?'결석 면제':'지각 면제';
+      return `<div class="notice-card"><div class="row between"><strong>${html(practiceDateText(h.practice_date))}</strong><span class="pill">✓ ${label}</span></div><div class="meta">${html(h.location||'장소 미정')} · 접수 ${html(at(h.requested_at))} (보스턴 시간)</div>${h.reason?`<p class="reason">${html(h.reason)}</p>`:''}<div class="meta">${h.checked_at?'출석 완료 · 지각비 $0':h.kind==='absence'?'결석 면제 처리':'지각비 면제 · 출석 여부 별도 확인'}</div></div>`;
+   }).join(''):'<p class="muted small">아직 면제 신청 내역이 없어요.</p>';
+  }catch(e){message('practiceMsg',e.message,'error');}
+ }
+ $('practiceList').addEventListener('click',async e=>{
+  const apply=e.target.closest('button[data-notice]');if(apply){openNotice(apply.dataset.notice);return;}
+  const cancel=e.target.closest('button[data-cancel-notice]');if(!cancel)return;
+  if(!confirm('이 날짜의 면제 신청을 취소할까요?'))return;
+  try{await api('/api/student/exemptions/'+encodeURIComponent(cancel.dataset.cancelNotice),{method:'DELETE'});message('practiceMsg','면제 신청을 취소했습니다.');await Promise.all([refreshStudentNotices(),refresh()]);}
+  catch(err){message('practiceMsg',err.message,'error');}
+ });
+ $('noticeForm').addEventListener('submit',async e=>{
+  e.preventDefault();const btn=$('submitNotice');btn.disabled=true;
+  try{await api('/api/student/exemptions',{method:'POST',body:{practice_date:e.currentTarget.dataset.day,kind:$('noticeKind').value,reason:$('noticeReason').value}});
+      closeNotice();message('practiceMsg','정오 이전 신청이 접수되어 자동 면제됐어요.');await Promise.all([refreshStudentNotices(),refresh()]);}
+  catch(err){message('noticeMsg',err.message,'error');}
+  finally{btn.disabled=false;}
+ });
+ await refreshStudentNotices();
  await refresh();setInterval(refresh,20000);
  $('changePassword').addEventListener('click',async()=>{
   try{await api('/api/me/password',{method:'POST',body:{old_password:$('oldPassword').value,new_password:$('newPassword').value}});message('passwordMsg','비밀번호가 변경되었습니다.');$('oldPassword').value='';$('newPassword').value='';}
@@ -111,8 +160,8 @@ async function initAdmin(){
   if(stationOwner&&watcher===null)startGpsLoop();
  }
  function paintRoster(d){
-  rosterData=d.students;$('present').textContent=d.present;$('total').textContent=d.total;$('absent').textContent=d.total-d.present;$('fees').textContent=d.total_fees;
-  $('roster').innerHTML=d.students.map(p=>`<tr><td><strong>${html(p.name)}</strong><div class="small muted">${html(p.username)}</div></td><td><span class="pill ${!p.checked_at?'gray':p.fee_dollars?'orange':''}">${!p.checked_at?'미출석':p.fee_dollars?'지각':'출석'}</span></td><td class="nobr">${p.checked_at?html(at(p.checked_at)):'—'}</td><td class="nobr"><strong class="money ${p.fee_dollars?'':'zero'}">${p.checked_at?fmtMoney(p.fee_dollars):'—'}</strong></td><td><div class="actions"><button class="btn ghost sm" data-op="password" data-id="${p.id}">비번 재설정</button><button class="btn danger sm" data-op="deactivate" data-id="${p.id}">삭제</button></div></td></tr>`).join('')||'<tr><td colspan="5">아직 등록된 학생이 없습니다.</td></tr>';
+  rosterData=d.students;$('present').textContent=d.present;$('total').textContent=d.total;$('absent').textContent=d.unexcused_absent;$('fees').textContent=d.total_fees;
+  $('roster').innerHTML=d.students.map(p=>`<tr><td><strong>${html(p.name)}</strong><div class="small muted">${html(p.username)}</div></td><td><span class="pill ${!p.checked_at?'gray':p.fee_dollars?'orange':''}">${!p.checked_at?(p.exemption_kind==='absence'?'결석 면제':p.exemption_kind==='late'?'미출석 · 지각 면제':'미출석'):p.exemption_kind?'면제 출석':p.fee_dollars?'지각':'출석'}</span></td><td class="nobr">${p.checked_at?html(at(p.checked_at)):'—'}</td><td class="nobr"><strong class="money ${p.fee_dollars?'':'zero'}">${p.checked_at?fmtMoney(p.fee_dollars):'—'}</strong></td><td><div class="actions"><button class="btn ghost sm" data-op="password" data-id="${p.id}">비번 재설정</button><button class="btn danger sm" data-op="deactivate" data-id="${p.id}">삭제</button></div></td></tr>`).join('')||'<tr><td colspan="5">아직 등록된 학생이 없습니다.</td></tr>';
   const options=d.students.filter(p=>!p.checked_at).map(p=>`<option value="${p.id}">${html(p.name)} (${html(p.username)})</option>`).join('');$('manualStudent').innerHTML=options||'<option value="">대상 없음</option>';
  }
  async function refresh(){
@@ -174,6 +223,40 @@ async function initAdmin(){
    message('manualMsg','수동 출석이 기록되었습니다.');$('manualNote').value='';await refresh();}
   catch(e){message('manualMsg',e.message,'error');}
  });
+
+ let filterNotices='all',adminNotices=[],practiceRows=[];
+ $('practiceDay').value=c.now.slice(0,10);
+ function renderSchedules(){
+  $('scheduleList').innerHTML=practiceRows.length?practiceRows.map(p=>`<div class="practice-item"><div class="details"><strong>${html(practiceDateText(p.practice_date))}</strong><div class="meta">오후 6:00 · ${html(p.location||'장소 미정')} · 면제 신청 ${Number(p.notice_count||0)}건</div></div><div class="practice-actions"><button class="btn ghost sm" type="button" data-edit-practice="${html(p.practice_date)}">수정</button><button class="btn danger sm" type="button" data-remove-practice="${html(p.practice_date)}">삭제</button></div></div>`).join(''):'<p class="muted small">아직 연습 일정이 없어요. 위에서 날짜를 등록하세요.</p>';
+ }
+ function renderAdminNotices(){
+  const today=c.now.slice(0,10);
+  const shown=adminNotices.filter(n=>filterNotices==='all'||(filterNotices==='upcoming'?n.practice_date>=today:n.practice_date<today));
+  $('exemptionList').innerHTML=shown.length?shown.map(n=>{
+     const tag=n.kind==='absence'?'결석 면제':'지각 면제';
+     return `<div class="notice-card"><div class="row between"><div><strong>${html(n.name)}</strong> <span class="small muted">${html(n.username)}</span></div><span class="pill">✓ ${tag}</span></div><div class="meta">${html(practiceDateText(n.practice_date))} · ${html(n.location||'장소 미정')} · 접수 ${html(at(n.requested_at))} (보스턴 시간)</div>${n.reason?`<p class="reason">${html(n.reason)}</p>`:''}<div class="meta">${n.checked_at?'출석 완료 · 지각비 $0':n.kind==='absence'?'결석 면제':'지각비 면제 · 미출석 시 결석 별도'}</div></div>`;
+  }).join(''):'<p class="muted small">해당하는 면제 신청이 없습니다.</p>';
+ }
+ async function refreshAdminNotices(){
+  try{const [p,n]=await Promise.all([api('/api/admin/practices'),api('/api/admin/exemptions')]);practiceRows=p;adminNotices=n;renderSchedules();renderAdminNotices();}
+  catch(e){message('adminExemptionMsg',e.message,'error');}
+ }
+ $('savePractice').addEventListener('click',async()=>{
+  const dayValue=$('practiceDay').value;if(!dayValue){message('scheduleMsg','연습 날짜를 선택하세요.','error');return;}
+  const btn=$('savePractice');btn.disabled=true;
+  try{await api('/api/admin/practices',{method:'POST',body:{practice_date:dayValue,location:$('practiceLocation').value}});
+      message('scheduleMsg','연습 일정을 저장했습니다. 학생의 면제 신청 화면에 표시됩니다.');$('practiceLocation').value='';await refreshAdminNotices();}
+  catch(e){message('scheduleMsg',e.message,'error');}finally{btn.disabled=false;}
+ });
+ $('scheduleList').addEventListener('click',async e=>{
+  const edit=e.target.closest('button[data-edit-practice]');if(edit){const p=practiceRows.find(p=>p.practice_date===edit.dataset.editPractice);if(p){$('practiceDay').value=p.practice_date;$('practiceLocation').value=p.location||'';$('practiceDay').focus();}return;}
+  const btn=e.target.closest('button[data-remove-practice]');if(!btn)return;
+  if(!confirm('연습 일정을 삭제할까요? 해당 날짜에 면제 신청이나 출석 기록이 있으면 삭제할 수 없습니다.'))return;
+  try{await api('/api/admin/practices/'+encodeURIComponent(btn.dataset.removePractice),{method:'DELETE'});message('scheduleMsg','연습 일정을 삭제했습니다.');await refreshAdminNotices();}
+  catch(err){message('scheduleMsg',err.message,'error');}
+ });
+ [['filterNoticesAll','all'],['filterNoticesUpcoming','upcoming'],['filterNoticesPast','past']].forEach(([id,choice])=>$(id).addEventListener('click',()=>{filterNotices=choice;renderAdminNotices();}));
+ await refreshAdminNotices();
  await refresh();setInterval(refresh,12000);
 }
 (async function(){try{
