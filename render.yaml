@@ -21,9 +21,9 @@ services:
       - key: ON_TIME_THROUGH
         value: "18:03"
       - key: LATE_FEE_INTERVAL_MINUTES
-        value: "3"
-      - key: LATE_FEE_DOLLARS
         value: "10"
+      - key: LATE_FEE_DOLLARS
+        value: "3"
       - key: MAX_DISTANCE_METERS
         value: "804.672"
       - key: MAX_GPS_ACCURACY_METERS
