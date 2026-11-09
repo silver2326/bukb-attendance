@@ -91,24 +91,39 @@ def window_open(current: datetime | None = None) -> bool:
     return start <= current < end
 
 
-def late_fee(current: datetime) -> int:
+def late_fee(current: datetime, station_started_at: str | None = None) -> int:
     """No fee through 18:03:00; then $10 per started 3-min late interval.
 
     Example: 18:04 => $10, 18:07 => $20, 18:10 => $30.
     """
     h, m = map(int, GRACE_END.split(':'))
     grace = datetime.combine(current.date(), dtime(h, m), TZ)
+    if station_started_at:
+        started = datetime.fromisoformat(station_started_at)
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=TZ)
+        practice_start, _ = window_bounds(current.date())
+        if started > practice_start:
+            grace = max(grace, started + timedelta(minutes=5))
     if current <= grace:
         return 0
     chunks = math.ceil((current - grace).total_seconds() / (60 * FEE_INTERVAL_MINUTES))
     return max(1, chunks) * FEE_PER_INTERVAL
 
 
+def qr_window_open(current: datetime | None = None) -> bool:
+    """Allow QR display and check-in from one hour before practice until midnight."""
+    current = current or now()
+    start, end = window_bounds(current.date())
+    return start - timedelta(hours=1) <= current < end
+
+
 def fee_info(current: datetime) -> dict:
     # A displayed time-based fee is only meaningful on a scheduled practice day.
     with db() as con:
         practice = is_practice_day(con, current.date().isoformat())
-    fee = late_fee(current) if practice else 0
+        station = station_for_today(con) if practice else None
+    fee = late_fee(current, station['started_at']) if station else 0
     return {'fee_dollars': fee, 'is_late': fee > 0}
 
 
@@ -518,11 +533,12 @@ def config():
     a, b = window_bounds(current.date())
     with db() as con:
         scheduled = is_practice_day(con, current.date().isoformat())
+        station = station_for_today(con) if scheduled else None
     return dict(now=current.isoformat(timespec='seconds'), time_zone=TIME_ZONE_NAME,
-                start=START, grace_end=GRACE_END, end=END, open=scheduled and window_open(current),
-                practice_today=scheduled, opens_at=a.isoformat(), closes_at=b.isoformat(),
+                start=START, grace_end=GRACE_END, end=END, open=scheduled and qr_window_open(current),
+                practice_today=scheduled, opens_at=(a-timedelta(hours=1)).isoformat(), closes_at=b.isoformat(),
                 interval_minutes=FEE_INTERVAL_MINUTES, fee_per_interval=FEE_PER_INTERVAL,
-                current_fee=late_fee(current) if scheduled else 0, exemption_deadline='12:00',
+                current_fee=late_fee(current,station['started_at']) if station else 0, exemption_deadline='12:00',
                 exemption_advance_days=EXEMPTION_ADVANCE_DAYS, distance_limit_m=DIST_LIMIT,
                 max_accuracy_m=GPS_LIMIT)
 
@@ -680,8 +696,8 @@ def student_history(req: Request):
 def checkin(payload: CheckinPayload, req: Request):
     user = require_login(req, 'student')
     current = now()  # Fees use SERVER time, never time supplied by the browser.
-    if not window_open(current):
-        raise HTTPException(403, f'출석은 {START}부터 가능합니다.')
+    if not qr_window_open(current):
+        raise HTTPException(403, 'QR 출석은 연습 시작 1시간 전(오후 5시)부터 가능합니다.')
     device_digest = browser_device_hash(req)
     coords_valid(payload.lat, payload.lon, payload.accuracy)
     with db() as con:
@@ -705,7 +721,7 @@ def checkin(payload: CheckinPayload, req: Request):
         if dist > DIST_LIMIT:
             raise HTTPException(403, f'QR 표시 기기에서 약 {dist:.1f}m 떨어진 것으로 확인되었습니다. {DIST_LIMIT:g}m 이내에서 다시 시도하세요.')
         exemption = exemption_record(con, user['id'], current.date().isoformat())
-        fee = 0 if exemption else late_fee(current)
+        fee = 0 if exemption else late_fee(current, station['started_at'])
         try:
             con.execute('''INSERT INTO attendance
                            (attendance_date,student_id,checked_at,method,distance_m,accuracy_m,fee_dollars,device_hash)
@@ -742,13 +758,13 @@ def admin_overview(req: Request, date: str | None = None):
     live = station_live(station, current)
     students = [dict(r) for r in roster]
     return dict(date=d, today=current.date().isoformat(), now=current.isoformat(timespec='seconds'),
-                open=today_practice and window_open(current), practice_today=today_practice,
+                open=today_practice and qr_window_open(current), practice_today=today_practice,
                 selected_practice=selected_practice, start=START, grace_end=GRACE_END, end=END,
                 interval_minutes=FEE_INTERVAL_MINUTES, fee_per_interval=FEE_PER_INTERVAL,
                 station_active=bool(station and station['active']), station_owner=station_owner,
                 station_live=live, station_accuracy_m=station['gps_accuracy_m'] if station and live else None,
                 station_age_s=round(current.timestamp()-station['updated_at']) if station and station['updated_at'] else None,
-                qr_available=today_practice and window_open(current) and station_owner and live,
+                qr_available=today_practice and qr_window_open(current) and station_owner and live,
                 students=students,
                 total=len(students), present=sum(1 for r in students if r['checked_at']),
                 excused=sum(1 for r in students if (r['exemption_kind'] and r['exemption_waived']) or r['admin_excused']),
@@ -849,8 +865,8 @@ def start_station(payload: GeoPayload, req: Request):
     coords_valid(payload.lat, payload.lon, payload.accuracy)
     current = now()
     _, closing = window_bounds(current.date())
-    if current >= closing:
-        raise HTTPException(403, '오늘 출석 가능 시간이 종료되었습니다.')
+    if not qr_window_open(current):
+        raise HTTPException(403, 'QR은 연습 시작 1시간 전(오후 5시)부터 열 수 있습니다.')
     with db() as con:
         if not is_practice_day(con, current.date().isoformat()):
             raise HTTPException(403, '오늘은 등록된 연습 일정이 없습니다. 먼저 연습 일정을 등록해 주세요.')
@@ -861,7 +877,7 @@ def start_station(payload: GeoPayload, req: Request):
                        ON CONFLICT(attendance_date) DO UPDATE SET
                        session_id=excluded.session_id, active=1,
                        lat=excluded.lat, lon=excluded.lon, gps_accuracy_m=excluded.gps_accuracy_m,
-                       updated_at=excluded.updated_at, started_at=excluded.started_at''',
+                       updated_at=excluded.updated_at, started_at=stations.started_at''',
                     (current.date().isoformat(), user['sid'], 1, payload.lat, payload.lon,
                      payload.accuracy, current.timestamp(), current.isoformat(timespec='seconds')))
     return {'ok': True, 'message': 'QR 표시 기기 등록 완료! 오늘 QR은 변경되지 않습니다.'}
@@ -895,8 +911,8 @@ def stop_station(req: Request):
 def qr_image(req: Request):
     user = require_login(req, 'admin')
     current = now()
-    if not window_open(current):
-        raise HTTPException(403, '지금은 출석 시간이 아닙니다.')
+    if not qr_window_open(current):
+        raise HTTPException(403, 'QR은 연습 시작 1시간 전(오후 5시)부터 표시할 수 있습니다.')
     with db() as con:
         if not is_practice_day(con, current.date().isoformat()):
             raise HTTPException(403, '오늘은 등록된 연습 일정이 없어 QR 출석을 열 수 없습니다.')
