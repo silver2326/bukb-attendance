@@ -50,8 +50,8 @@ TIME_ZONE_NAME = os.getenv('TIME_ZONE', 'America/New_York')
 TZ = ZoneInfo(TIME_ZONE_NAME)
 START = os.getenv('CHECKIN_START', '18:00')
 GRACE_END = os.getenv('ON_TIME_THROUGH', '18:03')
-FEE_INTERVAL_MINUTES = int(os.getenv('LATE_FEE_INTERVAL_MINUTES', '3'))
-FEE_PER_INTERVAL = int(os.getenv('LATE_FEE_DOLLARS', '10'))
+FEE_INTERVAL_MINUTES = int(os.getenv('LATE_FEE_INTERVAL_MINUTES', '10'))
+FEE_PER_INTERVAL = int(os.getenv('LATE_FEE_DOLLARS', '3'))
 END = '24:00'  # Attendance stays open until the calendar day ends. QR never rotates.
 DIST_LIMIT = float(os.getenv('MAX_DISTANCE_METERS', '10'))
 GPS_LIMIT = float(os.getenv('MAX_GPS_ACCURACY_METERS', '50'))
@@ -92,9 +92,9 @@ def window_open(current: datetime | None = None) -> bool:
 
 
 def late_fee(current: datetime, station_started_at: str | None = None) -> int:
-    """No fee through 18:03:00; then $10 per started 3-min late interval.
+    """No fee through the grace period; then $3 for each started 10-min block.
 
-    Example: 18:04 => $10, 18:07 => $20, 18:10 => $30.
+    Examples with the normal grace: 18:04 => $3, 18:11 => $6, 18:22 => $9.
     """
     h, m = map(int, GRACE_END.split(':'))
     grace = datetime.combine(current.date(), dtime(h, m), TZ)
@@ -107,7 +107,8 @@ def late_fee(current: datetime, station_started_at: str | None = None) -> int:
             grace = max(grace, started + timedelta(minutes=5))
     if current <= grace:
         return 0
-    chunks = math.ceil((current - grace).total_seconds() / (60 * FEE_INTERVAL_MINUTES))
+    practice_start, _ = window_bounds(current.date())
+    chunks = math.ceil((current - practice_start).total_seconds() / (60 * FEE_INTERVAL_MINUTES))
     return max(1, chunks) * FEE_PER_INTERVAL
 
 
