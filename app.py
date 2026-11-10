@@ -54,8 +54,8 @@ FEE_INTERVAL_MINUTES = int(os.getenv('LATE_FEE_INTERVAL_MINUTES', '10'))
 FEE_PER_INTERVAL = int(os.getenv('LATE_FEE_DOLLARS', '3'))
 END = '24:00'  # Attendance stays open until the calendar day ends. QR never rotates.
 DIST_LIMIT = float(os.getenv('MAX_DISTANCE_METERS', '10'))
-GPS_LIMIT = float(os.getenv('MAX_GPS_ACCURACY_METERS', '50'))
-STATION_MAX_AGE = int(os.getenv('STATION_MAX_AGE_SECONDS', '20'))
+GPS_LIMIT = float(os.getenv('MAX_GPS_ACCURACY_METERS', '500'))
+STATION_MAX_AGE = int(os.getenv('STATION_MAX_AGE_SECONDS', '180'))
 EXEMPTION_DEADLINE = dtime(12, 0)  # 12:00 PM America/New_York, inclusive
 EXEMPTION_ADVANCE_DAYS = 14  # Requests only for practice days up to 2 weeks ahead
 COOKIE_NAME = 'courtcheck_session'
@@ -369,7 +369,7 @@ def coords_valid(lat: float, lon: float, accuracy: float):
     if not (-90 <= lat <= 90 and -180 <= lon <= 180 and 0 <= accuracy <= 10000):
         raise HTTPException(400, '위치 정보가 올바르지 않습니다.')
     if accuracy > GPS_LIMIT:
-        raise HTTPException(422, f'GPS 오차가 ±{accuracy:.0f}m로 너무 큽니다. 정확한 위치를 다시 확인해 주세요. (허용 오차 ±{GPS_LIMIT:g}m)')
+        raise HTTPException(422, f'위치 오차가 약 ±{accuracy:.0f}m로 너무 큽니다. 휴대폰의 정확한 위치 사용을 켜고 다시 시도하세요. (최대 ±{GPS_LIMIT:g}m)')
 
 
 def haversine(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
