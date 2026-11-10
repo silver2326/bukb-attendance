@@ -57,7 +57,7 @@ def test_exemption_deadline_and_fee_waiver(tmp_path, monkeypatch):
     assert admin.post('/api/admin/start',json=geo).status_code==200
     with mod.db() as con:
         station=mod.station_for_today(con)
-    token=mod.sign_qr('2026-11-04',station['session_id'])
+    token=mod.sign_qr('2026-11-04',station['qr_token_id'])
     checked=student.post('/api/checkin',json={'token':token,**geo})
     assert checked.status_code==200,checked.text
     assert checked.json()['fee_dollars']==0
