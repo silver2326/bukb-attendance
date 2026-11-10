@@ -15,6 +15,8 @@ def test_attendance_fees_and_daily_browser_limit(tmp_path):
     os.environ['DATA_DIR'] = str(tmp_path)
     os.environ['ADMIN_USERNAME'] = 'coach'
     os.environ['ADMIN_PASSWORD'] = 'StrongCoachTestPassword!'
+    os.environ['LATE_FEE_INTERVAL_MINUTES'] = '10'
+    os.environ['LATE_FEE_DOLLARS'] = '3'
     spec = importlib.util.spec_from_file_location('courtcheck_under_test', os.path.join(os.path.dirname(__file__), '..', 'app.py'))
     app_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(app_mod)
@@ -47,21 +49,38 @@ def test_attendance_fees_and_daily_browser_limit(tmp_path):
         station=app_mod.station_for_today(con)
     token=app_mod.sign_qr('2026-11-04',station['session_id'])
     assert admin.get('/api/admin/qr.png').status_code == 200
-    assert admin.get('/api/admin/qr.png').content == admin.get('/api/admin/qr.png').content
+    initial_qr=admin.get('/api/admin/qr.png').content
+    assert initial_qr == admin.get('/api/admin/qr.png').content
+    # Two separate admin logins display exactly the same QR.
+    display=TestClient(app_mod.app)
+    assert post(display,'/api/login',{'username':'coach','password':'StrongCoachTestPassword!'}).status_code == 200
+    display_overview=display.get('/api/admin/overview').json()
+    assert display_overview['station_owner'] is False
+    assert display_overview['qr_available'] is True
+    assert display.get('/api/admin/qr.png').content == initial_qr
+    # A second device must NEVER replace the original GPS anchor or QR token.
+    joined=post(display,'/api/admin/start',dict(geo,lat=42.355))
+    assert joined.status_code == 200 and joined.json()['mode']=='viewer'
+    with app_mod.db() as con:
+        still_primary=app_mod.station_for_today(con)
+    assert still_primary['session_id']==station['session_id']
+    assert still_primary['lat']==geo['lat']
+    assert display.get('/api/admin/qr.png').content == initial_qr
+    assert post(display,'/api/admin/location',geo).status_code == 409
     assert post(a,'/api/checkin',{'token':token,**geo}).json()['fee_dollars'] == 0
     duplicate=post(a,'/api/checkin',{'token':token,**geo})
     assert duplicate.status_code == 200 and duplicate.json()['duplicate'] is True
     assert duplicate.json()['fee_dollars'] == 0
 
     clock(18,4)
-    assert app_mod.late_fee(app_mod.now()) == 10
+    assert app_mod.late_fee(app_mod.now()) == 3
     assert post(admin,'/api/admin/location',geo).status_code == 200
-    assert post(b,'/api/checkin',{'token':token,**geo}).json()['fee_dollars'] == 10
+    assert post(b,'/api/checkin',{'token':token,**geo}).json()['fee_dollars'] == 3
     overview=admin.get('/api/admin/overview').json()
-    assert overview['present'] == 2 and overview['total_fees']==10
+    assert overview['present'] == 2 and overview['total_fees']==3
     assert admin.get('/api/admin/export.csv').status_code == 200
     assert 'Late Fee' in admin.get('/api/admin/export.csv').text
-    assert app_mod.late_fee(datetime(2026,11,4,18,13,1,tzinfo=app_mod.TZ)) == 40
+    assert app_mod.late_fee(datetime(2026,11,4,18,13,1,tzinfo=app_mod.TZ)) == 6
 
     # Account switching is allowed at LOGIN, but one browser cannot check
     # in a second student on the same date.
@@ -77,7 +96,7 @@ def test_attendance_fees_and_daily_browser_limit(tmp_path):
     clock(18,14)
     assert post(admin,'/api/admin/location',geo).status_code == 200
     assert post(c,'/api/checkin',{'token':token,**dict(geo,lat=43)}).status_code == 403
-    assert post(c,'/api/checkin',{'token':token,**geo}).json()['fee_dollars'] == 40
+    assert post(c,'/api/checkin',{'token':token,**geo}).json()['fee_dollars'] == 6
 
     # Yesterday's fixed QR cannot be reused on the next calendar day.
     from fastapi import HTTPException
