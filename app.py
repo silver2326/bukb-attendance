@@ -246,6 +246,8 @@ def init_db():
             CREATE TABLE IF NOT EXISTS practices (
                 practice_date TEXT PRIMARY KEY,
                 location TEXT NOT NULL DEFAULT '',
+                start_time TEXT NOT NULL DEFAULT '18:00',
+                event_kind TEXT NOT NULL DEFAULT 'practice',
                 created_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS exemptions (
@@ -284,6 +286,11 @@ def init_db():
 
 def migrate_legacy_sqlite(con):
     # QR token is stable for the whole day even when a new device owns GPS.
+    practice_cols = {r['name'] for r in con.execute('PRAGMA table_info(practices)')}
+    if 'start_time' not in practice_cols:
+        con.execute("ALTER TABLE practices ADD COLUMN start_time TEXT NOT NULL DEFAULT '18:00'")
+    if 'event_kind' not in practice_cols:
+        con.execute("ALTER TABLE practices ADD COLUMN event_kind TEXT NOT NULL DEFAULT 'practice'")
     station_cols = {r['name'] for r in con.execute('PRAGMA table_info(stations)')}
     if 'qr_token_id' not in station_cols:
         con.execute('ALTER TABLE stations ADD COLUMN qr_token_id TEXT')
