@@ -20,14 +20,29 @@ async function api(path, options={}){
 async function who(required){try{const user=await api('/api/me');if(required && user.role!==required)location.replace(user.role==='admin'?'/admin':'/student');return user;}catch(e){if(e.status===401){location.replace('/?next='+encodeURIComponent(location.pathname+location.search));return null;}throw e;}}
 async function logout(){try{await api('/api/logout',{method:'POST'});}finally{location.assign('/');}}
 function linkLogout(){if($('logout'))$('logout').addEventListener('click',logout);}
-function getLocation(){return new Promise((resolve,reject)=>{
-  if(!navigator.geolocation){reject(Error('이 브라우저는 GPS를 지원하지 않습니다.'));return;}
-  if(!isSecureContext){reject(Error('GPS를 이용하려면 HTTPS 사이트로 접속해야 합니다. (PC의 localhost 예외)'));return;}
-  navigator.geolocation.getCurrentPosition(p=>resolve({lat:p.coords.latitude,lon:p.coords.longitude,accuracy:p.coords.accuracy}),
-    e=>reject(Error(e.code===1?'위치 접근이 거부되었습니다. 브라우저 설정에서 위치 사용을 허용하세요.':
-             e.code===3?'위치 확인 시간이 초과되었습니다. GPS를 켜고 다시 시도하세요.':'현재 위치를 확인할 수 없습니다. 실내에서는 창가로 이동해 보세요.')),
-    {enableHighAccuracy:true,timeout:20000,maximumAge:0});
-});}
+function readPosition(opts){return new Promise((resolve,reject)=>
+  navigator.geolocation.getCurrentPosition(
+    p=>resolve({lat:p.coords.latitude,lon:p.coords.longitude,accuracy:p.coords.accuracy}),
+    reject,opts));}
+function locationError(e){
+  if(e?.code===1)return Error('위치 접근이 차단됐어요. 휴대폰 설정에서 브라우저의 위치 접근과 정확한 위치를 허용해 주세요.');
+  if(e?.code===3)return Error('위치 확인 시간이 초과됐어요. Wi-Fi와 위치 서비스를 켜고 다시 시도해 주세요.');
+  return Error('현재 위치를 확인하지 못했어요. 위치 서비스를 켠 뒤 다시 시도해 주세요.');
+}
+async function getLocation(){
+  if(!navigator.geolocation)throw Error('이 브라우저는 GPS를 지원하지 않습니다. Safari 또는 Chrome에서 열어 주세요.');
+  if(!isSecureContext)throw Error('GPS를 이용하려면 HTTPS 사이트로 접속해야 합니다.');
+  try{
+    // A fast high-accuracy attempt usually works outdoors, but can stall indoors.
+    return await readPosition({enableHighAccuracy:true,timeout:12000,maximumAge:10000});
+  }catch(e){
+    if(e.code===1)throw locationError(e);
+    try{
+      // Wi-Fi based location is often much more reliable in indoor sports facilities.
+      return await readPosition({enableHighAccuracy:false,timeout:15000,maximumAge:90000});
+    }catch(fallbackError){throw locationError(fallbackError);}
+  }
+}
 
 async function initIndex(){
  try{
