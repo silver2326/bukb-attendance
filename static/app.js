@@ -162,20 +162,26 @@ async function initAdmin(){
  linkLogout();const u=await who('admin');if(!u)return;
  $('adminName').textContent=u.name;
  let serverTs=Date.now(),browserTs=performance.now(),stationOwner=false,watcher=null,geoLast=null,geoAge=0,locationTimer=null;
- let rosterData=[],qrShown=false;
+ let rosterData=[],qrShown=false,stationOnline=false;
  const day=$('day'),manualDay=$('manualDay');
  function serverClock(){const dt=new Date(serverTs+(performance.now()-browserTs));$('clock').textContent=dt.toLocaleTimeString('en-US',{timeZone:'America/New_York',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'});}
  setInterval(serverClock,1000);
  const setLoading=(button,loading,label)=>{button.disabled=loading;button.textContent=loading?'처리 중...':label;};
  function setStationState(d){
-  stationOwner=d.station_owner&&d.station_active;const live=stationOwner&&d.station_live;
-  $('stationStatus').className='pill '+(live?'':'gray');$('stationStatus').textContent=live?'QR 활성화':'비활성';
-  $('startStation').textContent=stationOwner?'📍 위치 새로고침':'📍 QR 시작';$('startStation').disabled=!d.practice_today;$('stopStation').disabled=!stationOwner;
+  stationOwner=Boolean(d.station_owner&&d.station_active);
+  stationOnline=Boolean(d.station_active&&d.station_live);
+  $('stationStatus').className='pill '+(stationOnline?'':'gray');
+  $('stationStatus').textContent=stationOnline?(stationOwner?'QR 활성화 · 메인':'QR 공유 중'):'비활성';
+  $('startStation').textContent=stationOnline&&!stationOwner?'📺 공유 QR 표시 중':stationOwner?'📍 위치 새로고침':'📍 QR 시작';
+  $('startStation').disabled=!d.practice_today||(stationOnline&&!stationOwner);
+  $('stopStation').disabled=!stationOwner;
+  // Any admin screen may display the same QR, but only the primary device reports GPS.
   if(d.qr_available && !qrShown){
    $('qrImg').src='/api/admin/qr.png?x='+Date.now();$('qrImg').onload=()=>{reveal('qrImg');hide('qrPlaceholder');qrShown=true;};
    $('qrImg').onerror=()=>{qrShown=false;hide('qrImg');reveal('qrPlaceholder');};
   }else if(!d.qr_available){hide('qrImg');reveal('qrPlaceholder');qrShown=false;}
   if(stationOwner&&watcher===null)startGpsLoop();
+  if(!stationOwner&&watcher!==null){navigator.geolocation.clearWatch(watcher);watcher=null;}
  }
  function paintRoster(d){
   rosterData=d.students;const currentProxy=$('proxyStudent').value;$('proxyStudent').innerHTML=d.students.map(p=>`<option value="${p.id}">${html(p.name)} (${html(p.username)})</option>`).join('');if(currentProxy&&d.students.some(p=>String(p.id)===currentProxy))$('proxyStudent').value=currentProxy;$('present').textContent=d.present;$('total').textContent=d.total;$('absent').textContent=d.unexcused_absent;$('fees').textContent=d.total_fees;
@@ -206,9 +212,17 @@ async function initAdmin(){
  $('startStation').addEventListener('click',async()=>{
   const button=$('startStation');setLoading(button,true,'📍 QR 시작');hide('stationMsg');
   try{
-   const pos=await getLocation();await api('/api/admin/start',{method:'POST',body:pos});
-   geoLast=pos;geoAge=Date.now();stationOwner=true;startGpsLoop();
-   message('stationMsg','QR 표시 기기가 등록되었습니다. 위치가 계속 업데이트됩니다.');qrShown=false;await refresh();
+   if(stationOnline&&!stationOwner){await refresh();return;}
+   const pos=await getLocation();
+   const started=await api('/api/admin/start',{method:'POST',body:pos});
+   if(started.mode==='viewer'){
+    stationOwner=false;
+    message('stationMsg','다른 기기에서 열린 QR을 공유 표시합니다. 이 기기에서는 위치를 갱신하지 않습니다.');
+   }else{
+    geoLast=pos;geoAge=Date.now();stationOwner=true;startGpsLoop();
+    message('stationMsg','메인 QR 기기가 등록되었습니다. 다른 기기에서도 동일한 QR을 표시할 수 있습니다.');
+   }
+   qrShown=false;await refresh();
   }catch(e){message('stationMsg',e.message,'error');}finally{setLoading(button,false,'📍 QR 시작');}
  });
  $('stopStation').addEventListener('click',async()=>{
