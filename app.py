@@ -487,7 +487,8 @@ class BudgetEntryPayload(BaseModel):
 class PracticePayload(BaseModel):
     practice_date: str
     location: str = Field(default='', max_length=120)
-    start_time: str = Field(default='18:00', pattern=r'^(?:[01]\d|2[0-3]):[0-5]\d
+    start_time: str = Field(default='18:00', max_length=5, pattern='^([01][0-9]|2[0-3]):[0-5][0-9]$')
+    event_kind: Literal['practice', 'game'] = 'practice'
 
 
 class ExemptionPayload(BaseModel):
