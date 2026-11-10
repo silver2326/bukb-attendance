@@ -766,6 +766,7 @@ def admin_overview(req: Request, date: str | None = None):
                 station_live=live, station_accuracy_m=station['gps_accuracy_m'] if station and live else None,
                 station_age_s=round(current.timestamp()-station['updated_at']) if station and station['updated_at'] else None,
                 qr_available=today_practice and qr_window_open(current) and live,
+                qr_version=(hashlib.sha256((station['session_id']+current.date().isoformat()).encode()).hexdigest()[:12] if station else None),
                 students=students,
                 total=len(students), present=sum(1 for r in students if r['checked_at']),
                 excused=sum(1 for r in students if (r['exemption_kind'] and r['exemption_waived']) or r['admin_excused']),
@@ -878,15 +879,21 @@ def start_station(payload: GeoPayload, req: Request):
         if existing and station_live(existing, current) and existing['session_id'] != user['sid']:
             return {'ok': True, 'mode': 'viewer',
                     'message': '이미 운영 중인 QR을 다른 기기에서도 볼 수 있습니다. 메인 기기의 위치를 사용합니다.'}
-        con.execute('''INSERT INTO stations
+        updated = con.execute('''INSERT INTO stations
                        (attendance_date,session_id,active,lat,lon,gps_accuracy_m,updated_at,started_at)
                        VALUES (?,?,?,?,?,?,?,?)
                        ON CONFLICT(attendance_date) DO UPDATE SET
                        session_id=excluded.session_id, active=1,
                        lat=excluded.lat, lon=excluded.lon, gps_accuracy_m=excluded.gps_accuracy_m,
-                       updated_at=excluded.updated_at, started_at=stations.started_at''',
+                       updated_at=excluded.updated_at, started_at=stations.started_at
+                       WHERE stations.session_id=excluded.session_id OR stations.active=0
+                          OR stations.updated_at IS NULL OR stations.updated_at < ?''',
                     (current.date().isoformat(), user['sid'], 1, payload.lat, payload.lon,
-                     payload.accuracy, current.timestamp(), current.isoformat(timespec='seconds')))
+                     payload.accuracy, current.timestamp(), current.isoformat(timespec='seconds'),
+                     current.timestamp()-STATION_MAX_AGE))
+        if not updated.rowcount:
+            return {'ok': True, 'mode': 'viewer',
+                    'message': '메인 QR은 이미 다른 기기에서 운영 중입니다. 동일한 QR을 함께 표시합니다.'}
     return {'ok': True, 'mode': 'owner',
             'message': 'QR 기준 위치 설정 완료. 다른 관리자 기기에서도 동일한 QR이 표시됩니다.'}
 
