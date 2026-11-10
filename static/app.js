@@ -4,6 +4,11 @@ const html = v => String(v ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&
 const fmtMoney = x => '$' + Number(x || 0).toLocaleString('en-US');
 const at = iso => iso ? new Date(iso).toLocaleTimeString('ko-KR',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}) : '—';
 const practiceDateText = day => day ? new Date(day+'T12:00:00').toLocaleDateString('ko-KR',{year:'numeric',month:'short',day:'numeric',weekday:'short'}) : '—';
+const eventTimeText = time => {
+  const [h,m] = String(time||'18:00').split(':').map(Number);
+  return (h<12?'오전 ':'오후 ')+(h%12||12)+':'+String(m).padStart(2,'0');
+};
+const eventKindText = kind => kind==='game'?'경기':'연습';
 const md = iso => iso ? new Date(iso).toLocaleDateString('ko-KR',{timeZone:'America/New_York',year:'numeric',month:'long',day:'numeric',weekday:'long'}) : '';
 function message(id, text, kind=''){const el=$(id);if(!el)return;el.className='msg'+(kind?' '+kind:'');el.textContent=text;}
 function hide(id){const el=$(id);if(el)el.classList.add('hidden');}
@@ -88,7 +93,7 @@ async function initStudent(){
  function openNotice(day){
   const practice=noticesByDate.get(day);if(!practice||!practice.can_request||practice.checked_at)return;
   $('noticeForm').dataset.day=day;
-  $('noticeDate').textContent=practiceDateText(day)+' · 오후 6:00'+(practice.location?' · '+practice.location:'');
+  $('noticeDate').textContent=practiceDateText(day)+' · '+eventKindText(practice.event_kind)+' '+eventTimeText(practice.start_time)+(practice.location?' · '+practice.location:'');
   $('noticeKind').value=practice.exemption_kind||'absence';
   $('noticeReason').value=practice.exemption_reason||'';
   hide('noticeMsg');noticeDialog.showModal();
@@ -106,11 +111,11 @@ async function initStudent(){
      const kind=p.exemption_kind?`<span class="pill ${p.exemption_waived?'':'gray'}">${p.exemption_waived?'✓ ':''}${text} ${p.exemption_source==='admin'?'관리자 등록':'신청 완료'}</span>`:'';
      const disabled=p.checked_at?'출석 완료':p.can_request?'':p.request_too_early?'2주 전부터 신청 가능':'신청 마감';
      const action=p.checked_at||p.exemption_source==='admin'?'':p.can_request?`<button type="button" class="btn main sm" data-notice="${html(p.practice_date)}">${text?'수정':'면제 신청'}</button>`:`<span class="pill gray">${disabled}</span>`;
-     return `<div class="practice-item"><div class="details"><strong>📅 ${html(practiceDateText(p.practice_date))}</strong><div class="meta">오후 6:00 · ${html(p.location||'장소 미정')} · 당일 정오 마감</div></div><div class="practice-actions">${kind}${action}${text&&p.can_request&&!p.checked_at&&p.exemption_source!=='admin'?`<button type="button" class="btn ghost sm" data-cancel-notice="${html(p.practice_date)}">취소</button>`:''}</div></div>`;
+     return `<div class="practice-item"><div class="details"><strong>📅 ${html(practiceDateText(p.practice_date))}</strong><div class="meta">${eventKindText(p.event_kind)} · ${eventTimeText(p.start_time)} · ${html(p.location||'장소 미정')} · 당일 정오 마감</div></div><div class="practice-actions">${kind}${action}${text&&p.can_request&&!p.checked_at&&p.exemption_source!=='admin'?`<button type="button" class="btn ghost sm" data-cancel-notice="${html(p.practice_date)}">취소</button>`:''}</div></div>`;
    }).join(''):'<p class="muted small">등록된 예정 연습이 없어요. 운영진이 연습 날짜를 등록하면 여기 표시됩니다.</p>';
    $('exemptionHistory').innerHTML=history.length?history.map(h=>{
       const label=(h.kind==='absence'?'결석':'지각')+(h.waived?' 면제':' · 기한 후 연락');
-      return `<div class="notice-card"><div class="row between"><strong>${html(practiceDateText(h.practice_date))}</strong><span class="pill ${h.waived?'':'gray'}">${h.waived?'✓ ':''}${label}</span></div><div class="meta">${html(h.location||'장소 미정')} · ${h.source==='admin'?'관리자 대신 등록':'학생 직접 신청'}</div>${h.reason?`<p class="reason">${html(h.reason)}</p>`:''}<div class="meta">${!h.waived?'면제 미적용 · 출석 규칙에 따라 처리':h.checked_at?'출석 완료 · 지각비 $0':h.kind==='absence'?'결석 면제 처리':'지각비 면제 · 출석 여부 별도 확인'}</div></div>`;
+      return `<div class="notice-card"><div class="row between"><strong>${html(practiceDateText(h.practice_date))}</strong><span class="pill ${h.waived?'':'gray'}">${h.waived?'✓ ':''}${label}</span></div><div class="meta">${eventKindText(h.event_kind)} · ${eventTimeText(h.start_time)} · ${html(h.location||'장소 미정')} · ${h.source==='admin'?'관리자 대신 등록':'학생 직접 신청'}</div>${h.reason?`<p class="reason">${html(h.reason)}</p>`:''}<div class="meta">${!h.waived?'면제 미적용 · 출석 규칙에 따라 처리':h.checked_at?'출석 완료 · 지각비 $0':h.kind==='absence'?'결석 면제 처리':'지각비 면제 · 출석 여부 별도 확인'}</div></div>`;
    }).join(''):'<p class="muted small">아직 면제 신청 내역이 없어요.</p>';
   }catch(e){message('practiceMsg',e.message,'error');}
  }
@@ -273,8 +278,10 @@ async function initAdmin(){
 
  let filterNotices='all',adminNotices=[],practiceRows=[];
  $('practiceDay').value=c.now.slice(0,10);
+ $('practiceTime').value='18:00';
+ $('practiceKind').value='practice';
  function renderSchedules(){
-  $('scheduleList').innerHTML=practiceRows.length?practiceRows.map(p=>`<div class="practice-item"><div class="details"><strong>${html(practiceDateText(p.practice_date))}</strong><div class="meta">오후 6:00 · ${html(p.location||'장소 미정')} · 면제 신청 ${Number(p.notice_count||0)}건</div></div><div class="practice-actions"><button class="btn ghost sm" type="button" data-edit-practice="${html(p.practice_date)}">수정</button><button class="btn danger sm" type="button" data-remove-practice="${html(p.practice_date)}">삭제</button></div></div>`).join(''):'<p class="muted small">아직 연습 일정이 없어요. 위에서 날짜를 등록하세요.</p>';
+  $('scheduleList').innerHTML=practiceRows.length?practiceRows.map(p=>`<div class="practice-item"><div class="details"><strong>${html(practiceDateText(p.practice_date))}</strong><div class="meta">${eventKindText(p.event_kind)} · ${eventTimeText(p.start_time)} · ${html(p.location||'장소 미정')} · 면제 신청 ${Number(p.notice_count||0)}건</div></div><div class="practice-actions"><button class="btn ghost sm" type="button" data-edit-practice="${html(p.practice_date)}">수정</button><button class="btn danger sm" type="button" data-remove-practice="${html(p.practice_date)}">삭제</button></div></div>`).join(''):'<p class="muted small">아직 연습 일정이 없어요. 위에서 날짜를 등록하세요.</p>';
  }
  function renderAdminNotices(){
   const today=c.now.slice(0,10);
@@ -285,18 +292,18 @@ async function initAdmin(){
   }).join(''):'<p class="muted small">해당하는 면제 신청이 없습니다.</p>';
  }
  async function refreshAdminNotices(){
-  try{const [p,n]=await Promise.all([api('/api/admin/practices'),api('/api/admin/exemptions')]);practiceRows=p;adminNotices=n;const keep=$('proxyPractice').value;$('proxyPractice').innerHTML=p.map(x=>`<option value="${html(x.practice_date)}">${html(practiceDateText(x.practice_date))} · ${html(x.location||'장소 미정')}</option>`).join('');if(p.some(x=>x.practice_date===keep))$('proxyPractice').value=keep;renderSchedules();renderAdminNotices();}
+  try{const [p,n]=await Promise.all([api('/api/admin/practices'),api('/api/admin/exemptions')]);practiceRows=p;adminNotices=n;const keep=$('proxyPractice').value;$('proxyPractice').innerHTML=p.map(x=>`<option value="${html(x.practice_date)}">${html(practiceDateText(x.practice_date))} · ${eventKindText(x.event_kind)} ${eventTimeText(x.start_time)} · ${html(x.location||'장소 미정')}</option>`).join('');if(p.some(x=>x.practice_date===keep))$('proxyPractice').value=keep;renderSchedules();renderAdminNotices();}
   catch(e){message('adminExemptionMsg',e.message,'error');}
  }
  $('savePractice').addEventListener('click',async()=>{
   const dayValue=$('practiceDay').value;if(!dayValue){message('scheduleMsg','연습 날짜를 선택하세요.','error');return;}
   const btn=$('savePractice');btn.disabled=true;
-  try{await api('/api/admin/practices',{method:'POST',body:{practice_date:dayValue,location:$('practiceLocation').value}});
+  try{await api('/api/admin/practices',{method:'POST',body:{practice_date:dayValue,location:$('practiceLocation').value,start_time:$('practiceTime').value,event_kind:$('practiceKind').value}});
       message('scheduleMsg','연습 일정을 저장했습니다. 학생의 면제 신청 화면에 표시됩니다.');$('practiceLocation').value='';await refreshAdminNotices();}
   catch(e){message('scheduleMsg',e.message,'error');}finally{btn.disabled=false;}
  });
  $('scheduleList').addEventListener('click',async e=>{
-  const edit=e.target.closest('button[data-edit-practice]');if(edit){const p=practiceRows.find(p=>p.practice_date===edit.dataset.editPractice);if(p){$('practiceDay').value=p.practice_date;$('practiceLocation').value=p.location||'';$('practiceDay').focus();}return;}
+  const edit=e.target.closest('button[data-edit-practice]');if(edit){const p=practiceRows.find(p=>p.practice_date===edit.dataset.editPractice);if(p){$('practiceDay').value=p.practice_date;$('practiceTime').value=p.start_time||'18:00';$('practiceKind').value=p.event_kind||'practice';$('practiceLocation').value=p.location||'';$('practiceDay').focus();}return;}
   const btn=e.target.closest('button[data-remove-practice]');if(!btn)return;
   if(!confirm('연습 일정을 삭제할까요? 해당 날짜에 면제 신청이나 출석 기록이 있으면 삭제할 수 없습니다.'))return;
   try{await api('/api/admin/practices/'+encodeURIComponent(btn.dataset.removePractice),{method:'DELETE'});message('scheduleMsg','연습 일정을 삭제했습니다.');await refreshAdminNotices();}
