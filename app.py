@@ -765,7 +765,7 @@ def admin_overview(req: Request, date: str | None = None):
                 station_active=bool(station and station['active']), station_owner=station_owner,
                 station_live=live, station_accuracy_m=station['gps_accuracy_m'] if station and live else None,
                 station_age_s=round(current.timestamp()-station['updated_at']) if station and station['updated_at'] else None,
-                qr_available=today_practice and qr_window_open(current) and station_owner and live,
+                qr_available=today_practice and qr_window_open(current) and live,
                 students=students,
                 total=len(students), present=sum(1 for r in students if r['checked_at']),
                 excused=sum(1 for r in students if (r['exemption_kind'] and r['exemption_waived']) or r['admin_excused']),
@@ -871,7 +871,13 @@ def start_station(payload: GeoPayload, req: Request):
     with db() as con:
         if not is_practice_day(con, current.date().isoformat()):
             raise HTTPException(403, '오늘은 등록된 연습 일정이 없습니다. 먼저 연습 일정을 등록해 주세요.')
-        # One QR display device per day. Starting from another admin session replaces it.
+        # Multiple admin devices may SHOW the same QR, but only the anchor device
+        # owns/updates the station GPS coordinates. Never rotate the QR when a
+        # second device opens the dashboard or tries to start another station.
+        existing = station_for_today(con)
+        if existing and station_live(existing, current) and existing['session_id'] != user['sid']:
+            return {'ok': True, 'mode': 'viewer',
+                    'message': '이미 운영 중인 QR을 다른 기기에서도 볼 수 있습니다. 메인 기기의 위치를 사용합니다.'}
         con.execute('''INSERT INTO stations
                        (attendance_date,session_id,active,lat,lon,gps_accuracy_m,updated_at,started_at)
                        VALUES (?,?,?,?,?,?,?,?)
@@ -881,7 +887,8 @@ def start_station(payload: GeoPayload, req: Request):
                        updated_at=excluded.updated_at, started_at=stations.started_at''',
                     (current.date().isoformat(), user['sid'], 1, payload.lat, payload.lon,
                      payload.accuracy, current.timestamp(), current.isoformat(timespec='seconds')))
-    return {'ok': True, 'message': 'QR 표시 기기 등록 완료! 오늘 QR은 변경되지 않습니다.'}
+    return {'ok': True, 'mode': 'owner',
+            'message': 'QR 기준 위치 설정 완료. 다른 관리자 기기에서도 동일한 QR이 표시됩니다.'}
 
 
 @app.post('/api/admin/location')
@@ -918,8 +925,10 @@ def qr_image(req: Request):
         if not is_practice_day(con, current.date().isoformat()):
             raise HTTPException(403, '오늘은 등록된 연습 일정이 없어 QR 출석을 열 수 없습니다.')
         station = station_for_today(con)
-    if not station or not station_live(station, current) or station['session_id'] != user['sid']:
-        raise HTTPException(409, 'QR 표시 기기 위치가 갱신되지 않았습니다.')
+    if not station or not station_live(station, current):
+        raise HTTPException(409, '메인 QR 기기의 위치가 최신이 아닙니다. 메인 기기에서 위치 갱신을 확인해 주세요.')
+    # Any authenticated admin session can display the SAME station token.
+    # Authorization to view never grants control of the anchor GPS.
     token = sign_qr(current.date().isoformat(), station['session_id'])
     qr_url = browser_root(req) + '/scan?code=' + token
     img = qrcode.make(qr_url, box_size=10, border=3)
