@@ -824,7 +824,7 @@ def admin_practices(req: Request):
     with db() as con:
         rows = con.execute('''SELECT p.practice_date,p.location,p.start_time,p.event_kind,
                                     (SELECT COUNT(*) FROM exemptions e WHERE e.practice_date=p.practice_date) AS notice_count
-                              FROM practices p ORDER BY p.practice_date DESC LIMIT 200''').fetchall()
+                              FROM practices p ORDER BY p.practice_date ASC LIMIT 200''').fetchall()
     return [dict(r) for r in rows]
 
 
