@@ -171,15 +171,15 @@ async function initAdmin(){
   stationOwner=Boolean(d.station_owner&&d.station_active);
   stationOnline=Boolean(d.station_active&&d.station_live);
   $('stationStatus').className='pill '+(stationOnline?'':'gray');
-  $('stationStatus').textContent=stationOnline?(stationOwner?'QR 활성화 · 메인':'QR 공유 중'):'비활성';
-  $('startStation').textContent=stationOnline&&!stationOwner?'📺 공유 QR 표시 중':stationOwner?'📍 위치 새로고침':'📍 QR 시작';
-  $('startStation').disabled=!d.practice_today||(stationOnline&&!stationOwner);
+  $('stationStatus').textContent=stationOnline?(stationOwner?'QR 활성화 · 위치 기준':'QR 공유 중'):'비활성';
+  $('startStation').textContent=stationOnline&&!stationOwner?'📍 이 기기를 위치 기준으로':stationOwner?'📍 위치 새로고침':'📍 QR 시작';
+  $('startStation').disabled=!d.practice_today;
   $('stopStation').disabled=!stationOwner;
-  // When the main QR device is replaced, discard the old image on every screen.
+  // The QR image only changes if the daily token changes, not when GPS owner changes.
   if(d.qr_version!==qrVersion){
    qrVersion=d.qr_version;qrShown=false;hide('qrImg');reveal('qrPlaceholder');
   }
-  // Any admin screen may display the same QR, but only the primary device reports GPS.
+  // Any admin screen displays the same QR; the last device pressing QR Start owns GPS.
   if(d.qr_available && !qrShown){
    $('qrImg').src='/api/admin/qr.png?x='+Date.now();$('qrImg').onload=()=>{reveal('qrImg');hide('qrPlaceholder');qrShown=true;};
    $('qrImg').onerror=()=>{qrShown=false;hide('qrImg');reveal('qrPlaceholder');};
@@ -216,17 +216,11 @@ async function initAdmin(){
  $('startStation').addEventListener('click',async()=>{
   const button=$('startStation');setLoading(button,true,'📍 QR 시작');hide('stationMsg');
   try{
-   if(stationOnline&&!stationOwner){await refresh();return;}
    const pos=await getLocation();
-   const started=await api('/api/admin/start',{method:'POST',body:pos});
-   if(started.mode==='viewer'){
-    stationOwner=false;
-    message('stationMsg','다른 기기에서 열린 QR을 공유 표시합니다. 이 기기에서는 위치를 갱신하지 않습니다.');
-   }else{
-    geoLast=pos;geoAge=Date.now();stationOwner=true;startGpsLoop();
-    message('stationMsg','메인 QR 기기가 등록되었습니다. 다른 기기에서도 동일한 QR을 표시할 수 있습니다.');
-   }
-   qrShown=false;await refresh();
+   await api('/api/admin/start',{method:'POST',body:pos});
+   geoLast=pos;geoAge=Date.now();stationOwner=true;startGpsLoop();
+   message('stationMsg','이 기기가 최신 QR 위치 기준으로 설정됐어요. 다른 기기에도 같은 QR이 표시됩니다.');
+   await refresh();
   }catch(e){message('stationMsg',e.message,'error');}finally{setLoading(button,false,'📍 QR 시작');await refresh();}
  });
  $('stopStation').addEventListener('click',async()=>{
