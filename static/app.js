@@ -162,7 +162,7 @@ async function initAdmin(){
  linkLogout();const u=await who('admin');if(!u)return;
  $('adminName').textContent=u.name;
  let serverTs=Date.now(),browserTs=performance.now(),stationOwner=false,watcher=null,geoLast=null,geoAge=0,locationTimer=null;
- let rosterData=[],qrShown=false,stationOnline=false,qrVersion=null;
+ let rosterData=[],qrShown=false,stationOnline=false,qrVersion=null,autoAnchorAttempted=false;
  const day=$('day'),manualDay=$('manualDay');
  function serverClock(){const dt=new Date(serverTs+(performance.now()-browserTs));$('clock').textContent=dt.toLocaleTimeString('en-US',{timeZone:'America/New_York',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'});}
  setInterval(serverClock,1000);
@@ -186,6 +186,21 @@ async function initAdmin(){
   }else if(!d.qr_available){hide('qrImg');reveal('qrPlaceholder');qrShown=false;}
   if(stationOwner&&watcher===null)startGpsLoop();
   if(!stationOwner&&watcher!==null){navigator.geolocation.clearWatch(watcher);watcher=null;}
+  // The latest admin device to DISPLAY the shared QR becomes its GPS anchor.
+  // Request location once per page load; do not steal the anchor every refresh.
+  if(d.qr_available && stationOnline && !stationOwner && !autoAnchorAttempted){
+   autoAnchorAttempted=true;
+   (async()=>{
+    try{
+     const pos=await getLocation();
+     await api('/api/admin/start',{method:'POST',body:pos});
+     geoLast=pos;geoAge=Date.now();stationOwner=true;startGpsLoop();
+     message('stationMsg','이 기기가 가장 최근에 QR을 연 기기로 등록됐어요. 이 기기의 위치가 출석 기준입니다.');
+    }catch(err){
+     message('stationMsg','공유 QR은 표시되지만 위치 기준 변경에는 이 기기의 위치 권한이 필요합니다: '+err.message,'warn');
+    }finally{await refresh();}
+   })();
+  }
  }
  function paintRoster(d){
   rosterData=d.students;const currentProxy=$('proxyStudent').value;$('proxyStudent').innerHTML=d.students.map(p=>`<option value="${p.id}">${html(p.name)} (${html(p.username)})</option>`).join('');if(currentProxy&&d.students.some(p=>String(p.id)===currentProxy))$('proxyStudent').value=currentProxy;$('present').textContent=d.present;$('total').textContent=d.total;$('absent').textContent=d.unexcused_absent;$('fees').textContent=d.total_fees;
