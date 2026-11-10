@@ -47,7 +47,7 @@ def test_attendance_fees_and_daily_browser_limit(tmp_path):
     assert post(admin,'/api/admin/start',geo).status_code == 200
     with app_mod.db() as con:
         station=app_mod.station_for_today(con)
-    token=app_mod.sign_qr('2026-11-04',station['session_id'])
+    token=app_mod.sign_qr('2026-11-04',station['qr_token_id'])
     assert admin.get('/api/admin/qr.png').status_code == 200
     initial_qr=admin.get('/api/admin/qr.png').content
     assert initial_qr == admin.get('/api/admin/qr.png').content
@@ -58,15 +58,22 @@ def test_attendance_fees_and_daily_browser_limit(tmp_path):
     assert display_overview['station_owner'] is False
     assert display_overview['qr_available'] is True
     assert display.get('/api/admin/qr.png').content == initial_qr
-    # A second device must NEVER replace the original GPS anchor or QR token.
-    joined=post(display,'/api/admin/start',dict(geo,lat=42.355))
-    assert joined.status_code == 200 and joined.json()['mode']=='viewer'
+    # The newest QR-start device takes over GPS without changing the QR token.
+    second_geo=dict(geo,lat=42.355)
+    joined=post(display,'/api/admin/start',second_geo)
+    assert joined.status_code == 200 and joined.json()['mode']=='owner'
     with app_mod.db() as con:
-        still_primary=app_mod.station_for_today(con)
-    assert still_primary['session_id']==station['session_id']
-    assert still_primary['lat']==geo['lat']
+        new_primary=app_mod.station_for_today(con)
+    assert new_primary['session_id'] != station['session_id']
+    assert new_primary['qr_token_id'] == station['qr_token_id']
+    assert new_primary['started_at'] == station['started_at']
+    assert new_primary['lat'] == second_geo['lat']
     assert display.get('/api/admin/qr.png').content == initial_qr
-    assert post(display,'/api/admin/location',geo).status_code == 409
+    assert admin.get('/api/admin/qr.png').content == initial_qr
+    assert admin.get('/api/admin/overview').json()['station_owner'] is False
+    assert display.get('/api/admin/overview').json()['station_owner'] is True
+    assert post(admin,'/api/admin/location',geo).status_code == 409
+    assert post(display,'/api/admin/location',second_geo).status_code == 200
     assert post(a,'/api/checkin',{'token':token,**geo}).json()['fee_dollars'] == 0
     duplicate=post(a,'/api/checkin',{'token':token,**geo})
     assert duplicate.status_code == 200 and duplicate.json()['duplicate'] is True
@@ -74,7 +81,7 @@ def test_attendance_fees_and_daily_browser_limit(tmp_path):
 
     clock(18,4)
     assert app_mod.late_fee(app_mod.now()) == 3
-    assert post(admin,'/api/admin/location',geo).status_code == 200
+    assert post(display,'/api/admin/location',second_geo).status_code == 200
     assert post(b,'/api/checkin',{'token':token,**geo}).json()['fee_dollars'] == 3
     overview=admin.get('/api/admin/overview').json()
     assert overview['present'] == 2 and overview['total_fees']==3
@@ -94,7 +101,7 @@ def test_attendance_fees_and_daily_browser_limit(tmp_path):
     c=TestClient(app_mod.app)
     assert post(c,'/api/login',{'username':'yujin','password':'1234abcd!'}).status_code == 200
     clock(18,14)
-    assert post(admin,'/api/admin/location',geo).status_code == 200
+    assert post(display,'/api/admin/location',second_geo).status_code == 200
     assert post(c,'/api/checkin',{'token':token,**dict(geo,lat=43)}).status_code == 403
     assert post(c,'/api/checkin',{'token':token,**geo}).json()['fee_dollars'] == 6
 
@@ -102,7 +109,7 @@ def test_attendance_fees_and_daily_browser_limit(tmp_path):
     from fastapi import HTTPException
     import pytest
     with pytest.raises(HTTPException) as exc:
-        app_mod.verify_qr(token,datetime(2026,11,5,18,0,tzinfo=app_mod.TZ),station['session_id'])
+        app_mod.verify_qr(token,datetime(2026,11,5,18,0,tzinfo=app_mod.TZ),station['qr_token_id'])
     assert exc.value.status_code == 400
     with open(os.path.join(os.path.dirname(__file__), '..', 'static', 'index.html'),encoding='utf8') as f:
         assert '로그인' in f.read()
