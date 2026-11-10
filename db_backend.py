@@ -169,6 +169,8 @@ CREATE TABLE IF NOT EXISTS app_settings (
 CREATE TABLE IF NOT EXISTS practices (
     practice_date TEXT PRIMARY KEY,
     location TEXT NOT NULL DEFAULT '',
+    start_time TEXT NOT NULL DEFAULT '18:00',
+    event_kind TEXT NOT NULL DEFAULT 'practice',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS exemptions (
