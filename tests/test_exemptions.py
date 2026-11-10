@@ -121,4 +121,4 @@ def test_off_day_fee_stays_zero(tmp_path, monkeypatch):
     assert pupil.post('/api/checkin',json={'lat':42.35,'lon':-71.11,'accuracy':5,'token':'invalid'}).status_code==403
     assert admin.post('/api/admin/practices',json={'practice_date':'2026-11-04'}).status_code==200
     config=pupil.get('/api/public/config').json()
-    assert config['practice_today'] is True and config['current_fee']>0 and config['open'] is True
+    assert config['practice_today'] is True and config['current_fee']==0 and config['open'] is True  # No QR yet, no fee
