@@ -185,6 +185,7 @@ def init_db():
             CREATE TABLE IF NOT EXISTS stations (
                 attendance_date TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL,
+                qr_token_id TEXT,
                 active INTEGER NOT NULL DEFAULT 1,
                 lat REAL,
                 lon REAL,
@@ -272,6 +273,11 @@ def init_db():
                 print(f'\nBUKB ADMIN LOGIN: username={username}, password={password}\n')
 
 def migrate_legacy_sqlite(con):
+    # QR token is stable for the whole day even when a new device owns GPS.
+    station_cols = {r['name'] for r in con.execute('PRAGMA table_info(stations)')}
+    if 'qr_token_id' not in station_cols:
+        con.execute('ALTER TABLE stations ADD COLUMN qr_token_id TEXT')
+    con.execute('UPDATE stations SET qr_token_id=session_id WHERE qr_token_id IS NULL')
     # Existing installations may contain a legacy permanent browser binding.
     # Remove that restriction; only the same-day browser check below remains.
     con.execute('DROP INDEX IF EXISTS one_registered_device_per_student')
@@ -717,7 +723,7 @@ def checkin(payload: CheckinPayload, req: Request):
         station = station_for_today(con)
         if not station or not station_live(station, current):
             raise HTTPException(409, '관리자의 QR 표시 기기 위치가 최신이 아닙니다. 관리자에게 알려주세요.')
-        verify_qr(payload.token, current, station['session_id'])
+        verify_qr(payload.token, current, station['qr_token_id'] or station['session_id'])
         dist = haversine(station['lat'], station['lon'], payload.lat, payload.lon)
         if dist > DIST_LIMIT:
             raise HTTPException(403, f'QR 표시 기기에서 약 {dist:.1f}m 떨어진 것으로 확인되었습니다. {DIST_LIMIT:g}m 이내에서 다시 시도하세요.')
@@ -766,7 +772,7 @@ def admin_overview(req: Request, date: str | None = None):
                 station_live=live, station_accuracy_m=station['gps_accuracy_m'] if station and live else None,
                 station_age_s=round(current.timestamp()-station['updated_at']) if station and station['updated_at'] else None,
                 qr_available=today_practice and qr_window_open(current) and live,
-                qr_version=(hashlib.sha256((station['session_id']+current.date().isoformat()).encode()).hexdigest()[:12] if station else None),
+                qr_version=(hashlib.sha256(((station['qr_token_id'] or station['session_id'])+current.date().isoformat()).encode()).hexdigest()[:12] if station else None),
                 students=students,
                 total=len(students), present=sum(1 for r in students if r['checked_at']),
                 excused=sum(1 for r in students if (r['exemption_kind'] and r['exemption_waived']) or r['admin_excused']),
@@ -872,30 +878,20 @@ def start_station(payload: GeoPayload, req: Request):
     with db() as con:
         if not is_practice_day(con, current.date().isoformat()):
             raise HTTPException(403, '오늘은 등록된 연습 일정이 없습니다. 먼저 연습 일정을 등록해 주세요.')
-        # Multiple admin devices may SHOW the same QR, but only the anchor device
-        # owns/updates the station GPS coordinates. Never rotate the QR when a
-        # second device opens the dashboard or tries to start another station.
-        existing = station_for_today(con)
-        if existing and station_live(existing, current) and existing['session_id'] != user['sid']:
-            return {'ok': True, 'mode': 'viewer',
-                    'message': '이미 운영 중인 QR을 다른 기기에서도 볼 수 있습니다. 메인 기기의 위치를 사용합니다.'}
-        updated = con.execute('''INSERT INTO stations
-                       (attendance_date,session_id,active,lat,lon,gps_accuracy_m,updated_at,started_at)
-                       VALUES (?,?,?,?,?,?,?,?)
+        # Each device pressing QR Start becomes the latest GPS anchor.
+        # The QR token ID and original start time remain unchanged all day.
+        con.execute('''INSERT INTO stations
+                       (attendance_date,session_id,qr_token_id,active,lat,lon,gps_accuracy_m,updated_at,started_at)
+                       VALUES (?,?,?,?,?,?,?,?,?)
                        ON CONFLICT(attendance_date) DO UPDATE SET
                        session_id=excluded.session_id, active=1,
                        lat=excluded.lat, lon=excluded.lon, gps_accuracy_m=excluded.gps_accuracy_m,
-                       updated_at=excluded.updated_at, started_at=stations.started_at
-                       WHERE stations.session_id=excluded.session_id OR stations.active=0
-                          OR stations.updated_at IS NULL OR stations.updated_at < ?''',
-                    (current.date().isoformat(), user['sid'], 1, payload.lat, payload.lon,
-                     payload.accuracy, current.timestamp(), current.isoformat(timespec='seconds'),
-                     current.timestamp()-STATION_MAX_AGE))
-        if not updated.rowcount:
-            return {'ok': True, 'mode': 'viewer',
-                    'message': '메인 QR은 이미 다른 기기에서 운영 중입니다. 동일한 QR을 함께 표시합니다.'}
+                       updated_at=excluded.updated_at, started_at=stations.started_at''',
+                    (current.date().isoformat(), user['sid'], secrets.token_hex(16), 1,
+                     payload.lat, payload.lon, payload.accuracy,
+                     current.timestamp(), current.isoformat(timespec='seconds')))
     return {'ok': True, 'mode': 'owner',
-            'message': 'QR 기준 위치 설정 완료. 다른 관리자 기기에서도 동일한 QR이 표시됩니다.'}
+            'message': '이 기기가 최신 QR 위치 기준으로 설정됐습니다. 모든 기기에서 동일한 QR을 계속 표시합니다.'}
 
 
 @app.post('/api/admin/location')
@@ -936,7 +932,7 @@ def qr_image(req: Request):
         raise HTTPException(409, '메인 QR 기기의 위치가 최신이 아닙니다. 메인 기기에서 위치 갱신을 확인해 주세요.')
     # Any authenticated admin session can display the SAME station token.
     # Authorization to view never grants control of the anchor GPS.
-    token = sign_qr(current.date().isoformat(), station['session_id'])
+    token = sign_qr(current.date().isoformat(), station['qr_token_id'] or station['session_id'])
     qr_url = browser_root(req) + '/scan?code=' + token
     img = qrcode.make(qr_url, box_size=10, border=3)
     buffer = io.BytesIO()
