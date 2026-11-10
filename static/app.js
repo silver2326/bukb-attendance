@@ -162,7 +162,7 @@ async function initAdmin(){
  linkLogout();const u=await who('admin');if(!u)return;
  $('adminName').textContent=u.name;
  let serverTs=Date.now(),browserTs=performance.now(),stationOwner=false,watcher=null,geoLast=null,geoAge=0,locationTimer=null;
- let rosterData=[],qrShown=false,stationOnline=false;
+ let rosterData=[],qrShown=false,stationOnline=false,qrVersion=null;
  const day=$('day'),manualDay=$('manualDay');
  function serverClock(){const dt=new Date(serverTs+(performance.now()-browserTs));$('clock').textContent=dt.toLocaleTimeString('en-US',{timeZone:'America/New_York',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'});}
  setInterval(serverClock,1000);
@@ -175,6 +175,10 @@ async function initAdmin(){
   $('startStation').textContent=stationOnline&&!stationOwner?'📺 공유 QR 표시 중':stationOwner?'📍 위치 새로고침':'📍 QR 시작';
   $('startStation').disabled=!d.practice_today||(stationOnline&&!stationOwner);
   $('stopStation').disabled=!stationOwner;
+  // When the main QR device is replaced, discard the old image on every screen.
+  if(d.qr_version!==qrVersion){
+   qrVersion=d.qr_version;qrShown=false;hide('qrImg');reveal('qrPlaceholder');
+  }
   // Any admin screen may display the same QR, but only the primary device reports GPS.
   if(d.qr_available && !qrShown){
    $('qrImg').src='/api/admin/qr.png?x='+Date.now();$('qrImg').onload=()=>{reveal('qrImg');hide('qrPlaceholder');qrShown=true;};
@@ -223,7 +227,7 @@ async function initAdmin(){
     message('stationMsg','메인 QR 기기가 등록되었습니다. 다른 기기에서도 동일한 QR을 표시할 수 있습니다.');
    }
    qrShown=false;await refresh();
-  }catch(e){message('stationMsg',e.message,'error');}finally{setLoading(button,false,'📍 QR 시작');}
+  }catch(e){message('stationMsg',e.message,'error');}finally{setLoading(button,false,'📍 QR 시작');await refresh();}
  });
  $('stopStation').addEventListener('click',async()=>{
   if(!confirm('오늘의 QR 인증을 중지할까요? 중지한 동안은 출석할 수 없습니다.'))return;
