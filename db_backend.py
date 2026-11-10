@@ -109,6 +109,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS stations (
     attendance_date TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
+    qr_token_id TEXT,
     active INTEGER NOT NULL DEFAULT 1,
     lat DOUBLE PRECISION,
     lon DOUBLE PRECISION,
