@@ -39,7 +39,7 @@ From the cloned repository, with Podman running:
 
 ```bash
 podman build -f Dockerfile -t bukb-attendance .
-podman run --rm -p 127.0.0.1:8000:8000 -e ADMIN_USERNAME=coach -e ADMIN_PASSWORD=LocalDemoOnly123! -e COOKIE_SECURE=false -e MAX_DISTANCE_METERS=804.672 bukb-attendance
+podman run --rm -p 127.0.0.1:8000:8000 -e ADMIN_USERNAME=coach -e ADMIN_PASSWORD='LocalDemoOnly123!' -e COOKIE_SECURE=false -e MAX_DISTANCE_METERS=804.672 bukb-attendance
 ```
 
 Open http://localhost:8000 and use the same demo login. Stop with Ctrl+C. The disposable container stores test data internally; it does not connect to the production database. Do not run both local servers on port 8000 at the same time.
