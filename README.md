@@ -1,40 +1,115 @@
-# 🏀 BUKB — Boston University Korean Basketball Attendance
+Basketball club officers waste time manually tracking practice attendance. The smallest version is a mobile-friendly web page that records attendance through QR code check-ins.
 
-모바일 출석 웹사이트: 학생 로그인, 고정 일일 QR, 관리자 기기 기준 10m 위치 확인, 서버 시각 기준 지각비($3/10분), 관리자 출석 관리/학생 명단 일괄 등록, CSV 다운로드.
+# BUKB — Boston University Korean Basketball Attendance
 
-## 무료 운영 (Render Free + Supabase Free)
+A mobile-friendly attendance tool with QR check-ins, proximity verification and an officer's attendance roster. This portfolio focuses on the check-in workflow; the existing club application also has schedule, exemption, fee and budget features.
 
-- **Render Free**: Python FastAPI 애플리케이션을 HTTPS로 서비스. 15분 사용하지 않으면 잠들며, 처음 접속할 때 다시 켜지는 데 시간이 걸릴 수 있습니다.
-- **Supabase Free**: 별도 PostgreSQL에 학생 계정, 비밀번호 **해시**, 관리자 로그인 세션, 출석 내역, 일일 QR 서명 비밀키 저장. Render가 잠들거나 재배포되어도 이 데이터는 사라지지 않습니다.
-- Supabase 무료 프로젝트는 활동이 낮으면 **일시 중지될 수 있으며**, 이 경우 Supabase Dashboard에서 재개해야 합니다. 재개 시 기존 데이터가 보존되는 정책이지만 무료 플랜은 자동 백업을 제공하지 않으므로 출석 CSV는 주기적으로 다운로드하세요.
-- 무료 서비스는 사용량·성능·일시 중지 등 제한이 있으므로 운영 전에 충분히 테스트하세요. 특히 실내 GPS 10m 판정은 오차가 커서 정상적인 출석도 실패할 수 있습니다.
+## Prerequisites
 
-## 설정 순서
+- Git and Python 3.12 (recommended, matching the container).
+- A modern browser with location permission. Browser geolocation requires HTTPS or a trusted localhost context.
+- Podman only if using the container (on macOS, initialize/start its virtual machine if needed).
+- No cloud account, API key or LLM is required for local SQLite testing.
 
-1. [Supabase](https://supabase.com/dashboard)에서 **Free** 프로젝트를 만드세요. DB 비밀번호는 강력하게 설정하고 GitHub/채팅에 올리지 마세요.
-2. Supabase 프로젝트의 **Connect** > **Connection string**에서 **Transaction pooler**(IPv4 가능, 보통 포트 6543)의 PostgreSQL URI를 복사하고 `[YOUR-PASSWORD]`를 실제 DB 비밀번호로 바꾸세요. 비밀번호에 `@`, `#`, `?`, `/` 등이 들어가면 URL-encoding이 필요합니다. URI에 `sslmode=require` 옵션을 추가할 수 있습니다. 프로젝트 레퍼런스/호스트는 프로젝트마다 다르니 예시 주소를 사용하지 마세요.
-3. GitHub 비공개 저장소 `silver2326/bukb-attendance`로 [Render Blueprint](https://dashboard.render.com/blueprint/new?repo=https://github.com/silver2326/bukb-attendance)를 생성합니다. 서비스 플랜은 **Free**이며 유료 디스크/DB가 없습니다.
-4. Render 배포 화면에서 **DATABASE_URL**에 Supabase PostgreSQL URI, **ADMIN_PASSWORD**에 자신만 아는 12자 이상의 관리자 비밀번호를 직접 입력하세요. 둘 다 GitHub에 커밋하지 않습니다. `ADMIN_USERNAME`의 기본값은 `coach`입니다.
-5. 배포가 완료되면 `https://<render-host>.onrender.com`에서 `coach` 계정으로 로그인하고 **관리자 화면 > 학생 명단 일괄 등록**에 `이름,아이디` 형식으로 명단을 입력하세요. 등록할 때 생성된 학생별 초기 비밀번호는 학생 본인에게만 전달하세요.
-6. 실제 체육관에서 관리자 화면의 QR 표시 기기에 위치 권한을 허용하고, 학생 휴대폰에서 QR을 스캔해 출석 테스트하세요.
+## Run locally (without a container)
 
-**중요**: Supabase 프로젝트가 없거나 `DATABASE_URL`을 설정하지 않으면 Render에서 앱이 시작되지 않도록 했습니다. 임시 SQLite에 학생 계정이 저장되어 사라지는 사고를 막기 위해서입니다.
-
-## 로컬 테스트 (SQLite)
+Clone the repository using an account with access. From a fresh clone, run these commands in a macOS/Linux shell:
 
 ```bash
+git clone https://github.com/silver2326/bukb-attendance.git
+cd bukb-attendance
+python3 -m venv .venv
+source .venv/bin/activate
 python -m pip install -r requirements.txt
-ADMIN_PASSWORD='your-local-test-password' uvicorn app:app --reload
+unset DATABASE_URL
+export REQUIRE_DATABASE_URL=false
+export DATA_DIR="$(mktemp -d)"
+export ADMIN_USERNAME=coach
+export ADMIN_PASSWORD='LocalDemoOnly123!'
+export COOKIE_SECURE=false
+export MAX_DISTANCE_METERS=804.672
+python -m uvicorn app:app --host 127.0.0.1 --port 8000
+```
+
+Open http://localhost:8000. Log in with `coach` / `LocalDemoOnly123!` (fictional local demo credentials only; never use them in production). A fresh temporary SQLite database is created automatically. Stop with Ctrl+C. To reuse demo data, retain the DATA_DIR path; otherwise use a new temporary directory on the next run.
+
+## Run with a container
+
+From the cloned repository, with Podman running:
+
+```bash
+podman build -f Dockerfile -t bukb-attendance .
+podman run --rm -p 127.0.0.1:8000:8000 -e ADMIN_USERNAME=coach -e ADMIN_PASSWORD='LocalDemoOnly123!' -e COOKIE_SECURE=false -e MAX_DISTANCE_METERS=804.672 bukb-attendance
+```
+
+Open http://localhost:8000 and use the same demo login. Stop with Ctrl+C. The disposable container stores test data internally; it does not connect to the production database. Do not run both local servers on port 8000 at the same time.
+
+## Example: record one QR attendance
+
+1. Log in as the officer. In 연습 · 경기 일정 관리 (Schedule), register today's Boston date and a start time later today if you want an on-time example. Select 연습 (Practice), optionally enter a location, and save.
+2. In 학생 개별 등록 (Add student), create a fictional student: name `Demo Player`, username `demo01`, password `DemoStudent123!`.
+3. In 오늘의 QR 코드 (Today's QR), click QR 시작 (Start QR), grant location permission and keep this browser open.
+4. Open the QR's encoded URL in a separate browser/profile (do not replace the admin session). For a same-computer demo, use a QR reader to decode the displayed QR or save its image and decode it locally; keep the URL on localhost. Log in as the demo student if prompted and grant location permission on the check-in page. If desktop location is unavailable, browser developer tools can simulate the same location in both test profiles. Use simulated location only on the local demo.
+5. The student sees a check-in confirmation and the officer's 출석 명단 (Attendance roster) shows Demo Player and the recorded time. Refresh the roster if necessary.
+6. Repeat the check-in with the same account: it must not create a second attendance entry. Try denying location permission to see an error/retry prompt.
+
+Example input: a registered student, today's active QR, and a location at the station before the scheduled start. Example expected output: successful attendance with a server timestamp, $0 late fee, and one recorded roster entry. Actual output depends on the date, time, and location. This is an expected example, not a recorded test result.
+
+For a physical phone demo, localhost links do not work across devices. Use a separately configured HTTPS test deployment with fictional accounts and an isolated database; do not share live admin credentials.
+
+## Automated tests
+
+In a separate terminal using the virtual environment, run:
+
+```bash
+source .venv/bin/activate
+unset DATABASE_URL REQUIRE_DATABASE_URL
+python -m pip install pytest httpx
 python -m pytest -q
 ```
 
-로컬에서는 `DATABASE_URL`이 없으면 `data/courtcheck.sqlite3` SQLite 파일을 사용합니다. Render 운영 시에는 `REQUIRE_DATABASE_URL=true`가 설정됩니다.
+The suite includes QR check-ins, duplicate prevention, location rejection, custom event times, exemptions and finance behavior. Tests are separate from the manual clean-clone and outside-user verification required for the portfolio.
 
-## 데이터 및 보안 설계
+## Settings
 
-- 모든 학생 정보와 출석 기록은 Supabase의 **비공개 `bukb` 스키마**에 저장됩니다. 브라우저에 Supabase 키를 제공하지 않으며, 서버에서만 DB 비밀번호로 접근합니다.
-- 세션 토큰은 HTTP-only 보안 쿠키를 사용합니다. 학생 비밀번호는 PBKDF2 해시로 저장합니다.
-- `DATABASE_URL`, `ADMIN_PASSWORD`, `.env` 등 **실제 비밀값은 GitHub에 올리지 마세요**.
-- QR 서명 비밀키도 PostgreSQL에 저장하여 무료 웹 서버가 재시작되어도 유지됩니다.
-- 학생 계정 하나는 하루 한 번 출석합니다. 동일 브라우저에서 다른 학생 계정으로 재출석하는 것도 제한하지만 브라우저 식별은 우회할 수 있으므로 완전한 부정 출석 방지 수단은 아닙니다.
-- 일일 출석 확인 시간은 오후 6시부터 자정까지이며 18:03:00까지 지각비가 없습니다. 그 이후 10분 구간당 $3로 계산합니다. 예: 6:04 → $3, 6:11 → $6, 6:22 → $9.
+Set environment variables before starting the server; shell values override app-level .env settings. DATABASE_URL should be exported in the shell or provided by the host/container because the database adapter is initialized before app-level .env loading. Never commit real credentials.
+
+| Setting | Code default | Purpose |
+| --- | --- | --- |
+| DATA_DIR | `data/` (container: `/app/data`) | SQLite storage |
+| DATABASE_URL | unset | Local SQLite; set a PostgreSQL connection URI for hosted data |
+| REQUIRE_DATABASE_URL | false | Fail startup if a hosted database is required but absent |
+| ADMIN_USERNAME | coach | Initial admin username |
+| ADMIN_PASSWORD | unset | Initial admin password; generated locally if omitted, required for first PostgreSQL setup |
+| TIME_ZONE | America/New_York | Server time zone |
+| CHECKIN_START | 18:00 | Default event start |
+| ON_TIME_THROUGH | 18:03 | Legacy grace setting; event-specific calculation uses three minutes |
+| LATE_FEE_INTERVAL_MINUTES | 10 | Fee interval |
+| LATE_FEE_DOLLARS | 3 | Fee per interval |
+| MAX_DISTANCE_METERS | 10 | Proximity radius; demo commands and existing hosted config use 804.672 m (0.5 mile), matching UI |
+| MAX_GPS_ACCURACY_METERS | 500 | Maximum reported location uncertainty |
+| STATION_MAX_AGE_SECONDS | 180 | Maximum age of the active station location |
+| COOKIE_SECURE | false/unset | Secure cookies are also enabled automatically for HTTPS |
+| PORT | 8000 in Dockerfile | Container server port |
+
+The example commands set the intended demo radius explicitly. The legacy compose.yaml contains different overrides and is not the recommended portfolio launch method. No MODEL_URL is needed.
+
+## Source layout
+
+- `app.py`: FastAPI routes, account authentication, QR validation, attendance and fee logic.
+- `db_backend.py`: SQLite/PostgreSQL database adapter.
+- `static/`: browser UI, JavaScript and styles.
+- `tests/`: automated tests.
+- `Dockerfile`: container build.
+- `render.yaml`: existing optional hosted deployment configuration.
+- `SPEC.md` and `AGENTS.md`: portfolio scope and coding-agent constraints.
+
+## Optional hosted deployment (existing club application)
+
+The existing deployment uses Render and an external PostgreSQL database (Supabase). Hosting is not required for the assignment. If deploying a separate test instance, set DATABASE_URL to that instance's database connection URI and set a strong ADMIN_PASSWORD in the hosting environment. The Render configuration requires DATABASE_URL and HTTPS cookies. Do not reuse the live club database for tests. On first login, add fictional members in the officer interface. The host's free-tier availability and database backups are operational considerations; export records as appropriate.
+
+## Security and limitations
+
+The app hashes passwords and stores session tokens in HTTP-only cookies; QR tokens are signed. Browser location is imperfect and browser/device restrictions are not a complete anti-fraud mechanism. The officer can handle GPS exceptions manually. Late fees use server time and the scheduled start with a three-minute grace period, extended to at least five minutes after a late first QR opening. The club UI is primarily Korean.
+
+Do not commit credentials, .env, local database files or actual member records. The portfolio verification and screenshots must use fictional accounts. The owner must grant the instructor repository access before submission if the repository remains private.
