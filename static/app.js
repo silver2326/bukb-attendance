@@ -2,14 +2,15 @@
 const $ = id => document.getElementById(id);
 const html = v => String(v ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const fmtMoney = x => '$' + Number(x || 0).toLocaleString('en-US');
-const at = iso => iso ? new Date(iso).toLocaleTimeString('ko-KR',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}) : '—';
-const practiceDateText = day => day ? new Date(day+'T12:00:00').toLocaleDateString('ko-KR',{year:'numeric',month:'short',day:'numeric',weekday:'short'}) : '—';
+const uiLocale = () => (window.BUKBI18n && window.BUKBI18n.language()==='en') ? 'en-US' : 'ko-KR';
+const at = iso => iso ? new Date(iso).toLocaleTimeString(uiLocale(),{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}) : '—';
+const practiceDateText = day => day ? new Date(day+'T12:00:00').toLocaleDateString(uiLocale(),{year:'numeric',month:'short',day:'numeric',weekday:'short'}) : '—';
 const eventTimeText = time => {
   const [h,m] = String(time||'18:00').split(':').map(Number);
-  return (h<12?'오전 ':'오후 ')+(h%12||12)+':'+String(m).padStart(2,'0');
+  return (h<12?(uiLocale()==='en'?'':'오전 '):(uiLocale()==='en'?'':'오후 '))+(h%12||12)+':'+String(m).padStart(2,'0')+(uiLocale()==='en'?(h<12?' AM':' PM'):'');
 };
 const eventKindText = kind => kind==='game'?'경기':'연습';
-const md = iso => iso ? new Date(iso).toLocaleDateString('ko-KR',{timeZone:'America/New_York',year:'numeric',month:'long',day:'numeric',weekday:'long'}) : '';
+const md = iso => iso ? new Date(iso).toLocaleDateString(uiLocale(),{timeZone:'America/New_York',year:'numeric',month:'long',day:'numeric',weekday:'long'}) : '';
 function message(id, text, kind=''){const el=$(id);if(!el)return;el.className='msg'+(kind?' '+kind:'');el.textContent=text;}
 function hide(id){const el=$(id);if(el)el.classList.add('hidden');}
 function reveal(id){const el=$(id);if(el)el.classList.remove('hidden');}
