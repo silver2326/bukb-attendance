@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#D71927"><title>관리자 | BUKB</title><link rel="stylesheet" href="/static/style.css?v=20261104-4"></head>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#D71927"><title>관리자 | BUKB</title><link rel="stylesheet" href="/static/style.css?v=20261208-i18n1"></head>
 <body><header class="topbar"><div class="wrap row between topbar-inner"><a class="brand" href="/admin" aria-label="BUKB 관리자"><img class="brand-logo" src="/static/bukb-logo.png" alt="BUKB 로고"></a><div class="toplinks"><span id="adminName" class="user-badge"></span><button id="logout" class="logout-btn">로그아웃</button></div></div></header>
 <main class="wrap admin-main"><div class="dash-title"><div><span class="eyebrow">TEAM / CONTROL CENTER</span><h1>출석 관리</h1><p class="sub">오늘의 팀 출석과 지각비를 한눈에.</p></div><div class="tools"><button class="btn ghost" id="refresh">↻ 새로고침</button><a class="btn dark" id="export" href="/api/admin/export.csv">↓ CSV 저장</a></div></div>
 <div class="stats"><div class="stat"><div class="stat-label">출석 인원</div><div class="stat-value"><span id="present">0</span><small> / <span id="total">0</span></small></div><div class="stat-accent"></div></div><div class="stat"><div class="stat-label">미출석</div><div class="stat-value" id="absent">0</div><div class="stat-accent"></div></div><div class="stat fee-stat"><div class="stat-label">지각비 합계</div><div class="stat-value">$<span id="fees">0</span></div><div class="stat-accent"></div></div></div>
@@ -56,4 +56,4 @@
   </form>
 </dialog>
 <p class="bottom-note">BUKB · BOSTON UNIVERSITY KOREAN BASKETBALL</p>
-</main><script src="/static/app.js?v=20261109-last-device"></script></body></html>
+</main><script src="/static/i18n.js?v=20261208-1"></script><script src="/static/app.js?v=20261208-i18n1"></script></body></html>
