@@ -46,7 +46,7 @@ if(lang==="en"){
 function addSwitcher(){
   if(document.getElementById("bukb-language-switch"))return;
   const root=document.createElement("div");root.id="bukb-language-switch";root.className="bukb-language-switch";root.setAttribute("role","group");root.setAttribute("aria-label","Language / 언어");
-  for(const item of [{code:"ko",text:"한국어"},{code:"en",text:"EN"}]){
+  for(const item of [{code:"ko",text:"한국어"},{code:"en",text:"English"}]){
     const button=document.createElement("button");button.type="button";button.textContent=item.text;button.lang=item.code;button.className=item.code===lang?"selected":"";button.setAttribute("aria-pressed",String(item.code===lang));
     button.addEventListener("click",()=>{if(item.code===lang)return;try{localStorage.setItem(key,item.code);}catch(e){}location.reload();});
     root.appendChild(button);
