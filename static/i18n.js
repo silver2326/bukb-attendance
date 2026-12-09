@@ -10,9 +10,9 @@ function translate(value) {
   if(lang!=="en" || value==null) return String(value??"");
   let raw=String(value);
   if(!/[\uAC00-\uD7A3]/.test(raw)) return raw;
-  const distance=raw.match(/^QR 표시 기기에서 약 ([0-9.]+)m 떨어진 것으로 확인되었습니다\\. ([0-9.]+)m 이내에서 다시 시도하세요\\.$/);
+  const distance=raw.match(/^QR 표시 기기에서 약 ([0-9.]+)m 떨어진 것으로 확인되었습니다\. ([0-9.]+)m 이내에서 다시 시도하세요\.$/);
   if(distance)return "Your device appears to be "+distance[1]+" m from the QR reference. Move within "+distance[2]+" m and retry.";
-  const accuracy=raw.match(/^위치 오차가 약 ±([0-9.]+)m로 너무 큽니다\\. 휴대폰의 정확한 위치 사용을 켜고 다시 시도하세요\\. \\(최대 ±([0-9.]+)m\\)$/);
+  const accuracy=raw.match(/^위치 오차가 약 ±([0-9.]+)m로 너무 큽니다\. 휴대폰의 정확한 위치 사용을 켜고 다시 시도하세요\. \(최대 ±([0-9.]+)m\)$/);
   if(accuracy)return "Location accuracy is ±"+accuracy[1]+" m, above the ±"+accuracy[2]+" m limit. Enable Precise Location and retry.";
   const trimmed=raw.trim();
   if(exactMap.has(trimmed)) return raw.slice(0,raw.indexOf(trimmed))+exactMap.get(trimmed)+raw.slice(raw.indexOf(trimmed)+trimmed.length);
