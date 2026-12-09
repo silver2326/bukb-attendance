@@ -53,7 +53,7 @@ async function getLocation(){
 async function initIndex(){
  try{
   const config=await api('/api/public/config');
-  $('rule').textContent='오후 6시 집합 · 지각비는 QR 출석 시 서버 시간 기준으로 자동 계산됩니다.';
+  $('rule').textContent='연습·경기 시작 시간은 등록된 일정에 따르며, 지각비는 서버 시간 기준으로 자동 계산됩니다.';
   $('tz').textContent=`기준 시간대: ${config.time_zone}`;
  }catch{}
  try{const u=await api('/api/me');if(u.role){const to=new URLSearchParams(location.search).get('next');location.replace(to && to.startsWith('/scan?code=')?to:u.role==='admin'?'/admin':'/student');return;}}catch{}
