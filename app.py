@@ -545,7 +545,7 @@ def scan_page():
 
 @app.get('/static/{filename}')
 def static_file(filename: str):
-    if filename not in {'style.css', 'app.js', 'bukb-logo.svg', 'bukb-logo.png'}:
+    if filename not in {'style.css', 'app.js', 'i18n.js', 'bukb-logo.svg', 'bukb-logo.png'}:
         raise HTTPException(404, '파일을 찾을 수 없습니다.')
     path = STATIC / filename
     if not path.is_file():
